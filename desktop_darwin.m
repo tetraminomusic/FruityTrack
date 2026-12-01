@@ -30,21 +30,68 @@ void ftShowDesktopError(const char *message) {
 
 @interface FTDesktopDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate>
 @property(retain) NSURL *startURL;
+@property(retain) NSStatusItem *statusItem;
+- (void)installStatusMenu;
+- (void)removeStatusMenu;
 @end
 
 @implementation FTDesktopDelegate
 - (void)dealloc {
+    [self removeStatusMenu];
     [_startURL release];
     [super dealloc];
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)window {
+    if (self.statusItem != nil) {
+        [window orderOut:nil];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        return NO;
+    }
     if (ftDesktopCanClose()) return YES;
     NSBeep();
     return NO;
 }
 
 - (void)windowWillClose:(NSNotification *)notice { stopDesktop(); }
+
+- (void)showMainWindow:(id)sender {
+    if (desktopWindow == nil) return;
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    [desktopWindow deminiaturize:nil];
+    [desktopWindow makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    if (!visible) [self showMainWindow:nil];
+    return YES;
+}
+
+- (void)quitFromStatusMenu:(id)sender { [NSApp terminate:sender]; }
+
+- (void)installStatusMenu {
+    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    if (self.statusItem == nil) return;
+    NSStatusBarButton *button = self.statusItem.button;
+    button.toolTip = @"FruityTrack";
+    button.image = [NSImage imageWithSystemSymbolName:@"waveform" accessibilityDescription:@"FruityTrack"];
+    if (button.image == nil) button.title = @"FT";
+
+    NSMenu *menu = [[[NSMenu alloc] init] autorelease];
+    NSMenuItem *show = [menu addItemWithTitle:@"Открыть FruityTrack" action:@selector(showMainWindow:) keyEquivalent:@""];
+    show.target = self;
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *quit = [menu addItemWithTitle:@"Выйти из FruityTrack" action:@selector(quitFromStatusMenu:) keyEquivalent:@""];
+    quit.target = self;
+    self.statusItem.menu = menu;
+}
+
+- (void)removeStatusMenu {
+    if (self.statusItem == nil) return;
+    [[NSStatusBar systemStatusBar] removeStatusItem:self.statusItem];
+    self.statusItem = nil;
+}
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
     if (ftDesktopCanClose()) stopDesktop();
@@ -89,6 +136,7 @@ int ftRunDesktop(const char *address) {
         FTDesktopDelegate *delegate = [[[FTDesktopDelegate alloc] init] autorelease];
         delegate.startURL = url;
         app.delegate = delegate;
+        [delegate installStatusMenu];
 
         NSRect screen = NSScreen.mainScreen.visibleFrame;
         CGFloat width = MIN(960, screen.size.width - 40);
@@ -115,6 +163,7 @@ int ftRunDesktop(const char *address) {
         [app activateIgnoringOtherApps:YES];
         [app run];
 
+        [delegate removeStatusMenu];
         desktopWindow = nil;
         window.delegate = nil;
         app.delegate = nil;

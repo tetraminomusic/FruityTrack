@@ -59,10 +59,37 @@ func runDesktop(ctx context.Context, address string, canClose func() bool) error
 	}
 	hwnd := uintptr(view.Window())
 	defer destroyWindow.Call(hwnd)
+	tray := newDesktopTray(hwnd)
 	callback := syscall.NewCallback(func(window, message, wParam, lParam, _, _ uintptr) uintptr {
 		const wmClose = 0x0010
-		if message == wmClose && !canClose() {
-			desktopMessage(window, "Дождитесь завершения текущего действия.", 0x40)
+		switch {
+		case message == wmClose:
+			if tray.visible {
+				showDesktopWindow.Call(window, 0) // SW_HIDE
+				return 0
+			}
+			if !canClose() {
+				desktopMessage(window, "Дождитесь завершения текущего действия.", 0x40)
+				return 0
+			}
+		case message == trayMessage:
+			switch tray.command(wParam, lParam) {
+			case trayOpen:
+				tray.showWindow()
+			case trayQuit:
+				if canClose() {
+					view.Terminate()
+				} else {
+					tray.showWindow()
+					desktopMessage(window, "Дождитесь завершения текущего действия.", 0x40)
+				}
+			}
+			return 0
+		case tray.restart != 0 && message == tray.restart:
+			onScreen, _, _ := isWindowVisible.Call(window)
+			if !tray.setIcon(notifyAdd) && onScreen == 0 {
+				tray.showWindow()
+			}
 			return 0
 		}
 		result, _, _ := defSubclassProc.Call(window, message, wParam, lParam)
@@ -71,6 +98,8 @@ func runDesktop(ctx context.Context, address string, canClose func() bool) error
 	if ok, _, _ := setWindowSubclass.Call(hwnd, callback, 1, 0); ok == 0 {
 		return errors.New("не удалось настроить закрытие окна FruityTrack")
 	}
+	tray.setIcon(notifyAdd)
+	defer tray.setIcon(notifyDelete)
 	view.SetSize(760, 580, webview.HintMin)
 	view.Navigate(address)
 	closed := make(chan struct{})
