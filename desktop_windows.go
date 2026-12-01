@@ -51,7 +51,7 @@ func runDesktop(ctx context.Context, address string, canClose func() bool) error
 		AutoFocus: true,
 		DataPath:  dataPath,
 		WindowOptions: webview.WindowOptions{
-			Title: "FruityTrack", Width: 1100, Height: 820, IconId: 1,
+			Title: "FruityTrack", Width: 970, Height: 670, IconId: 1,
 		},
 	})
 	if view == nil {
@@ -71,7 +71,7 @@ func runDesktop(ctx context.Context, address string, canClose func() bool) error
 	if ok, _, _ := setWindowSubclass.Call(hwnd, callback, 1, 0); ok == 0 {
 		return errors.New("не удалось настроить закрытие окна FruityTrack")
 	}
-	view.SetSize(540, 500, webview.HintMin)
+	view.SetSize(760, 580, webview.HintMin)
 	view.Navigate(address)
 	closed := make(chan struct{})
 	defer close(closed)

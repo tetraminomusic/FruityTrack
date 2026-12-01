@@ -12,6 +12,9 @@ let browsing = false;
 let updateServer = "";
 let updateVersion = "";
 let updating = false;
+let resultPage = 0;
+let messagePages = [];
+let textPage = 0;
 
 async function request(path, data) {
   const options = data === undefined ? {} : {
@@ -31,7 +34,8 @@ function announce(message) {
 
 function showError(message) {
   $("error").hidden = !message;
-  $("error").textContent = message || "";
+  $("error-message").textContent = message || "";
+  $("show-error").hidden = !message || $("error-message").scrollWidth <= $("error-message").clientWidth;
 }
 
 function action(button, handler) {
@@ -107,7 +111,7 @@ function updateStatus(next) {
   }
   if (state.report && oldPhase !== "done") {
     const report = state.report;
-    $("done-archive").textContent = report.archive_path || "";
+    $("done-archive").value = $("done-archive").title = report.archive_path || "";
     const renderIncluded = report.render_mode !== "saved_flp_plugin_report";
     $("done-summary").hidden = !renderIncluded;
     $("done-summary").textContent = renderIncluded
@@ -118,22 +122,50 @@ function updateStatus(next) {
       const {instances, structured, partial, raw, missing} = report.plugins;
       pluginSummary.textContent = `Плагины: ${instances}. Разобрано по полям: ${structured}, частично: ${partial}, двоичное состояние: ${raw}, без сохранённого состояния: ${missing}.`;
     }
-    const list = $("results");
-    list.replaceChildren();
-    for (const stem of report.stems || []) {
-      const row = document.createElement("div");
-      const name = document.createElement("span");
-      const peak = document.createElement("span");
-      row.className = "result";
-      name.textContent = stem.fl_render_filename;
-      peak.textContent = stem.excluded_reason ? "Исключён" : stem.sample_peak_dbfs.toFixed(1) + " dBFS";
-      row.append(name, peak);
-      list.append(row);
-    }
+    showResultPage(0);
     announce(renderIncluded ? $("done-summary").textContent : pluginSummary.textContent);
   }
   clearTimeout(pollTimer);
   if (working) pollTimer = setTimeout(() => refreshStatus().catch((e) => showError(e.message)), 700);
+}
+
+function showPageControls(id, page, count) {
+  $(`${id}-pages`).hidden = count < 2;
+  $(`${id}-page`).textContent = `${page + 1} / ${count}`;
+  $(`previous-${id}-page`).disabled = page === 0;
+  $(`next-${id}-page`).disabled = page + 1 >= count;
+}
+
+function showResultPage(page) {
+  const stems = state.report?.stems || [];
+  const pageSize = 6;
+  resultPage = page;
+  const list = $("results");
+  list.replaceChildren();
+  for (const stem of stems.slice(page * pageSize, (page + 1) * pageSize)) {
+    const row = document.createElement("div");
+    const name = document.createElement("span");
+    const peak = document.createElement("span");
+    row.className = "result";
+    name.textContent = name.title = stem.fl_render_filename;
+    peak.textContent = stem.excluded_reason ? "Исключён" : stem.sample_peak_dbfs.toFixed(1) + " dBFS";
+    row.append(name, peak);
+    list.append(row);
+  }
+  showPageControls("result", page, Math.ceil(stems.length / pageSize));
+}
+
+function showTextPage(page) {
+  textPage = page;
+  $("dialog-text").textContent = messagePages[page];
+  showPageControls("text", page, messagePages.length);
+}
+
+function showMessage(title, text) {
+  $("text-title").textContent = title;
+  messagePages = text.replace(/\s+/gu, " ").trim().match(/.{1,540}(?:\s|$)|.{1,540}/gu) || [""];
+  showTextPage(0);
+  $("text-dialog").showModal();
 }
 
 async function refreshStatus() {
@@ -290,13 +322,14 @@ action("exit", async () => {
 
 function showUpdateStatus(message) {
   $("update-status").hidden = !message;
-  $("update-status").textContent = message;
+  $("update-status").textContent = $("update-status").title = message;
 }
 
 function showUpdateVersion(version = "", notes = "") {
   updateVersion = version;
   $("update-notes").hidden = !notes;
   $("update-notes").textContent = notes;
+  $("show-update-notes").hidden = !notes;
   $("download-update").hidden = !version;
 }
 
@@ -349,6 +382,18 @@ $("download-update").addEventListener("click", () => updateAction(async () => {
   const folder = result.warning ? ` ${result.warning}` : "";
   showUpdateStatus(`ZIP готов. Распакуйте его и замените текущую сборку.${folder} ${result.path}`);
 }));
+
+$("show-updates").addEventListener("click", () => $("updates-dialog").showModal());
+$("show-midi").addEventListener("click", () => $("midi-dialog").showModal());
+$("show-error").addEventListener("click", () => showMessage("Ошибка", $("error-message").textContent));
+$("show-update-notes").addEventListener("click", () => showMessage("Описание версии", $("update-notes").textContent));
+$("previous-result-page").addEventListener("click", () => showResultPage(resultPage - 1));
+$("next-result-page").addEventListener("click", () => showResultPage(resultPage + 1));
+$("previous-text-page").addEventListener("click", () => showTextPage(textPage - 1));
+$("next-text-page").addEventListener("click", () => showTextPage(textPage + 1));
+window.addEventListener("resize", () => {
+  if (!$("error").hidden) showError($("error-message").textContent);
+});
 
 async function init() {
   await refreshStatus();

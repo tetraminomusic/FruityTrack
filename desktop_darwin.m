@@ -91,15 +91,15 @@ int ftRunDesktop(const char *address) {
         app.delegate = delegate;
 
         NSRect screen = NSScreen.mainScreen.visibleFrame;
-        CGFloat width = MIN(1100, screen.size.width - 40);
-        CGFloat height = MIN(805, screen.size.height - 44);
+        CGFloat width = MIN(960, screen.size.width - 40);
+        CGFloat height = MIN(620, screen.size.height - 44);
         NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
         NSWindow *window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
             styleMask:style backing:NSBackingStoreBuffered defer:NO] autorelease];
         window.releasedWhenClosed = NO;
         window.title = @"FruityTrack";
-        window.contentMinSize = NSMakeSize(520, 460);
+        window.contentMinSize = NSMakeSize(740, 540);
         window.delegate = delegate;
 
         WKWebViewConfiguration *config = [[[WKWebViewConfiguration alloc] init] autorelease];
