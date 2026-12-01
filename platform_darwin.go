@@ -1,0 +1,90 @@
+//go:build darwin
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+const runningStudioScript = `
+ObjC.import('AppKit')
+function run(argv) {
+    const apps = $.NSWorkspace.sharedWorkspace.runningApplications
+    let matches = []
+    for (let i = 0; i < apps.count; i++) {
+        const app = apps.objectAtIndex(i)
+        if (!app.bundleIdentifier || ObjC.unwrap(app.bundleIdentifier) !== 'com.image-line.flstudio') continue
+        const pid = Number(app.processIdentifier)
+        if (argv.length) {
+            if (String(pid) === argv[0]) return app.activateWithOptions(2) ? 'activated' : 'blocked'
+        } else {
+            matches.push({id: String(pid), title: ObjC.unwrap(app.localizedName) || 'FL Studio'})
+        }
+    }
+    return JSON.stringify(matches)
+}`
+
+func studioWindows() []studioWindow {
+	result, err := exec.Command("/usr/bin/osascript", "-l", "JavaScript", "-e", runningStudioScript).Output()
+	if err != nil {
+		return nil
+	}
+	var windows []studioWindow
+	if err := json.Unmarshal(result, &windows); err != nil {
+		return nil
+	}
+	for i := range windows {
+		pid, _ := strconv.ParseUint(windows[i].ID, 10, 32)
+		windows[i].PID = uint32(pid)
+	}
+	return windows
+}
+
+func startStudioRender(window studioWindow) error {
+	result, err := exec.Command("/usr/bin/osascript", "-l", "JavaScript", "-e", runningStudioScript, window.ID).Output()
+	if err != nil || strings.TrimSpace(string(result)) != "activated" {
+		return errors.New("переключитесь в открытый FL Studio вручную и нажмите ⌘R")
+	}
+	return nil
+}
+
+func browseProject() (string, error) {
+	const prompt = `POSIX path of (choose file with prompt "Выберите сохранённый проект FL Studio (.flp)")`
+	result, err := exec.Command("/usr/bin/osascript", "-e", prompt).CombinedOutput()
+	if err != nil {
+		if strings.Contains(string(result), "(-128)") {
+			return "", nil
+		}
+		return "", errors.New("системный диалог не открылся. Вставьте полный путь к FLP")
+	}
+	path := strings.TrimSuffix(string(result), "\n")
+	if !strings.HasSuffix(strings.ToLower(path), ".flp") {
+		return "", errors.New("выберите файл с расширением .flp")
+	}
+	return path, nil
+}
+
+func platformExeSuffix() string { return "" }
+
+func hideConsole(*exec.Cmd) {}
+
+func openTarget(path string) error {
+	cmd := exec.Command("/usr/bin/open", path)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait()
+	return nil
+}
+
+func receiveLive(context.Context) (*midiReply, error) {
+	return nil, errors.New("MIDI-мост для открытого проекта доступен в версии для Windows")
+}
+
+func openWave(path string) (*os.File, error) { return os.Open(path) }

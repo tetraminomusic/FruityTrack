@@ -1,0 +1,405 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"html/template"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"flmultitack/flp"
+)
+
+//go:embed ui/* bridge/device_FL_Multitack.py
+var assets embed.FS
+
+type app struct {
+	mu        sync.Mutex
+	token     string
+	origin    string
+	phase     string
+	progress  string
+	lastError string
+	job       *exportJob
+	report    *manifest
+	codec     encoder
+	shutdown  chan struct{}
+	ctx       context.Context
+}
+
+func main() {
+	inspect := flag.String("inspect", "", "прочитать FLP и вывести метаданные JSON")
+	listenOnly := flag.Bool("no-open", false, "вывести локальный адрес без запуска браузера")
+	flag.Parse()
+	if *inspect != "" {
+		if err := inspectFile(*inspect, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if err := run(*listenOnly); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func inspectFile(path string, out io.Writer) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	file, err := flp.Parse(data)
+	if err != nil {
+		return err
+	}
+	project, err := file.Decode()
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(struct {
+		Schema      int      `json:"schema_version"`
+		NoteColumns []string `json:"note_columns"`
+		*flp.Project
+	}{1, flp.NoteColumns, project})
+}
+
+func run(listenOnly bool) error {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &app{
+		token: hex.EncodeToString(key[:]), origin: "http://" + listener.Addr().String(), phase: "setup",
+		codec: findEncoder(), shutdown: make(chan struct{}, 1), ctx: ctx,
+	}
+	server := &http.Server{Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	go func() {
+		<-a.shutdown
+		cancel()
+		window, done := context.WithTimeout(context.Background(), 3*time.Second)
+		defer done()
+		server.Shutdown(window)
+	}()
+	url := a.origin + "/" + a.token + "/"
+	if listenOnly || runtime.GOOS != "windows" {
+		fmt.Println(url)
+	}
+	if !listenOnly {
+		if err := openTarget(url); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			fmt.Println(url)
+		}
+	}
+	err = server.Serve(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func (a *app) routes() http.Handler {
+	page := template.Must(template.ParseFS(assets, "ui/index.html"))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		page.Execute(w, struct{ Version string }{version})
+	})
+	for path, content := range map[string]string{
+		"app.css": "text/css; charset=utf-8",
+		"app.js":  "text/javascript; charset=utf-8",
+	} {
+		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, _ *http.Request) {
+			data, _ := assets.ReadFile("ui/" + path)
+			w.Header().Set("Content-Type", content)
+			w.Write(data)
+		})
+	}
+	mux.HandleFunc("GET /bridge.py", func(w http.ResponseWriter, _ *http.Request) {
+		data, _ := assets.ReadFile("bridge/device_FL_Multitack.py")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", `attachment; filename="device_FL_Multitack.py"`)
+		w.Write(data)
+	})
+	mux.HandleFunc("GET /api/status", a.status)
+	mux.HandleFunc("GET /api/windows", func(w http.ResponseWriter, _ *http.Request) {
+		writeReply(w, studioWindows())
+	})
+	mux.HandleFunc("POST /api/browse", a.browse)
+	mux.HandleFunc("POST /api/prepare", a.prepare)
+	mux.HandleFunc("POST /api/render", a.render)
+	mux.HandleFunc("POST /api/live", a.live)
+	mux.HandleFunc("POST /api/finish", a.finish)
+	mux.HandleFunc("POST /api/reveal", a.reveal)
+	mux.HandleFunc("POST /api/reset", a.reset)
+	mux.HandleFunc("POST /api/exit", a.exit)
+	prefix := "/" + a.token
+	stripped := http.StripPrefix(prefix, mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != strings.TrimPrefix(a.origin, "http://") || !strings.HasPrefix(r.URL.Path, prefix+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodPost && (r.Header.Get("Origin") != a.origin || r.Header.Get("Content-Type") != "application/json") {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		stripped.ServeHTTP(w, r)
+	})
+}
+
+func (a *app) status(w http.ResponseWriter, _ *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	home, _ := os.UserHomeDir()
+	writeReply(w, map[string]any{
+		"phase": a.phase, "progress": a.progress, "error": a.lastError, "job": a.job,
+		"report": a.report, "mp3": a.codec.path != "", "platform": runtime.GOOS,
+		"destination": filepath.Join(home, "Documents", "FL Multitack Exports"),
+	})
+}
+
+func (a *app) browse(w http.ResponseWriter, _ *http.Request) {
+	path, err := browseProject()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeReply(w, map[string]string{"path": path})
+}
+
+func (a *app) prepare(w http.ResponseWriter, r *http.Request) {
+	var options exportOptions
+	if !readRequest(w, r, &options) {
+		return
+	}
+	options.Project = strings.Trim(strings.TrimSpace(options.Project), `"`)
+	options.Destination = strings.Trim(strings.TrimSpace(options.Destination), `"`)
+	pluginsOnly := options.Mode == "plugins"
+	if !pluginsOnly && options.Mode != "" && options.Mode != "multitrack" {
+		fail(w, errors.New("неизвестный режим экспорта"))
+		return
+	}
+	var target studioWindow
+	if pluginsOnly {
+		options.Format, options.Threshold = "wav", "zero"
+	} else {
+		for _, window := range studioWindows() {
+			if window.ID == options.Window {
+				target = window
+				break
+			}
+		}
+		if target.ID == "" {
+			fail(w, errors.New("обновите список и выберите открытое окно FL Studio"))
+			return
+		}
+		if !windowMatchesProject(target.Title, options.Project) {
+			fail(w, errors.New("имя выбранного FLP отличается от проекта в заголовке окна FL Studio"))
+			return
+		}
+	}
+	a.mu.Lock()
+	if a.phase != "setup" {
+		a.mu.Unlock()
+		fail(w, errors.New("сначала завершите текущую работу или начните новый экспорт"))
+		return
+	}
+	a.phase, a.lastError = "preparing", ""
+	a.mu.Unlock()
+	go func() {
+		job, err := prepareExport(options, target, a.codec)
+		var report *manifest
+		if err == nil && pluginsOnly {
+			a.mu.Lock()
+			a.job, a.phase = job, "processing"
+			a.mu.Unlock()
+			report, err = job.finishPlugins(a.ctx, a.setProgress)
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.progress = ""
+		if err != nil {
+			a.phase, a.lastError = "setup", err.Error()
+		} else if pluginsOnly {
+			a.report, a.phase = report, "done"
+		} else {
+			a.job, a.phase = job, "capture"
+		}
+	}()
+	writeReply(w, map[string]bool{"ok": true})
+}
+
+func (a *app) render(w http.ResponseWriter, _ *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.phase != "capture" {
+		fail(w, errors.New("сначала подготовьте папку экспорта"))
+		return
+	}
+	if err := a.job.verifySource(); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := startStudioRender(a.job.Window); err != nil {
+		fail(w, err)
+		return
+	}
+	writeReply(w, map[string]bool{"ok": true})
+}
+
+func (a *app) live(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	if a.phase != "capture" || a.job.LiveSelection != nil {
+		a.mu.Unlock()
+		fail(w, errors.New("снимок доступен один раз на этапе рендера"))
+		return
+	}
+	job := a.job
+	a.phase, a.lastError = "reading", ""
+	a.mu.Unlock()
+	go func() {
+		selection, err := saveLive(a.ctx, job)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.phase = "capture"
+		if err != nil {
+			a.lastError = err.Error()
+		} else {
+			job.LiveSelection = selection
+		}
+	}()
+
+	writeReply(w, map[string]bool{"ok": true})
+}
+
+func (a *app) finish(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Confirmed bool `json:"confirmed"`
+	}
+	if !readRequest(w, r, &body) {
+		return
+	}
+	if !body.Confirmed {
+		fail(w, errors.New("подтвердите завершение рендера выбранного диапазона в FL Studio"))
+		return
+	}
+	a.mu.Lock()
+	if a.phase != "capture" {
+		a.mu.Unlock()
+		fail(w, errors.New("сборка доступна после создания папки экспорта"))
+		return
+	}
+	job := a.job
+	a.phase, a.progress, a.lastError = "processing", "Проверяю папки…", ""
+	a.mu.Unlock()
+	go func() {
+		report, err := job.finish(a.ctx, a.setProgress)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.progress = ""
+		if err != nil {
+			a.phase, a.lastError = "capture", err.Error()
+		} else {
+			a.report, a.phase = report, "done"
+		}
+	}()
+	writeReply(w, map[string]bool{"ok": true})
+}
+
+func (a *app) setProgress(progress string) {
+	a.mu.Lock()
+	a.progress = progress
+	a.mu.Unlock()
+}
+
+func (a *app) reveal(w http.ResponseWriter, _ *http.Request) {
+	a.mu.Lock()
+	job := a.job
+	a.mu.Unlock()
+	if job == nil {
+		fail(w, errors.New("папка ещё не создана"))
+		return
+	}
+	if err := openTarget(job.Root); err != nil {
+		fail(w, err)
+		return
+	}
+	writeReply(w, map[string]bool{"ok": true})
+}
+
+func (a *app) reset(w http.ResponseWriter, _ *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.phase == "processing" || a.phase == "preparing" || a.phase == "reading" {
+		fail(w, errors.New("дождитесь завершения текущего действия"))
+		return
+	}
+	a.job, a.report, a.phase, a.lastError = nil, nil, "setup", ""
+	writeReply(w, map[string]bool{"ok": true})
+}
+
+func (a *app) exit(w http.ResponseWriter, _ *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.phase == "processing" || a.phase == "preparing" || a.phase == "reading" {
+		fail(w, errors.New("дождитесь завершения текущего действия"))
+		return
+	}
+	writeReply(w, map[string]bool{"ok": true})
+	select {
+	case a.shutdown <- struct{}{}:
+	default:
+	}
+}
+
+func readRequest(w http.ResponseWriter, r *http.Request, dest any) bool {
+	reader := http.MaxBytesReader(w, r.Body, 16<<20)
+	dec := json.NewDecoder(reader)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dest); err != nil {
+		fail(w, fmt.Errorf("неверный запрос: %w", err))
+		return false
+	}
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
+		fail(w, errors.New("ожидался один JSON-объект"))
+		return false
+	}
+	return true
+}
+
+func fail(w http.ResponseWriter, err error) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusBadRequest)
+	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+func writeReply(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(value)
+}

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>FL Multitack</title>
+  <link rel="stylesheet" href="app.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><strong>FL Multitack</strong></div>
+    <div class="top-actions"><span class="version">v{{.Version}}</span><button id="exit" class="quiet" type="button">Выйти</button></div>
+  </header>
+
+  <main>
+    <div class="heading">
+      <h1>Экспорт мультитрека</h1>
+      <p>Стемы и данные проекта FL Studio для разбора сведения.</p>
+    </div>
+
+    <nav class="stepper" aria-label="Этапы экспорта">
+      <span data-step="setup"><b>1</b> Проект</span>
+      <span data-step="capture"><b>2</b> Рендер</span>
+      <span data-step="done"><b>3</b> Пакет</span>
+    </nav>
+
+    <div class="layout">
+      <div>
+        <div id="error" class="notice error" role="alert" hidden></div>
+
+        <section id="setup" class="panel">
+          <h2>Проект FL Studio</h2>
+          <form id="export-form">
+            <label for="window">Окно FL Studio</label>
+            <div class="field-row">
+              <select id="window" name="window"></select>
+              <button id="refresh" type="button" class="button secondary">Обновить</button>
+            </div>
+            <p class="hint" id="windows-hint">Откройте нужный проект в FL Studio.</p>
+
+            <label for="project">Файл проекта</label>
+            <div class="field-row">
+              <input id="project" name="project" placeholder="Полный путь к .flp" spellcheck="false" required>
+              <button id="browse" type="button" class="button secondary">Выбрать</button>
+            </div>
+
+            <label for="destination">Куда сохранить пакет</label>
+            <input id="destination" name="destination" spellcheck="false" required>
+
+            <div class="two">
+              <div>
+                <label for="format">Формат стемов</label>
+                <select id="format" name="format">
+                  <option value="wav">WAV</option>
+                  <option value="mp3">MP3 · 320 кбит/с</option>
+                  <option value="both">WAV и MP3 · 320 кбит/с</option>
+                </select>
+                <p id="encoder-hint" class="hint" hidden>Для MP3 нужен FFmpeg рядом с программой либо в PATH. Откройте приложение заново после установки.</p>
+              </div>
+              <div>
+                <label for="threshold">Исключать стемы с пиком</label>
+                <select id="threshold" name="threshold">
+                  <option value="zero">Ровно ноль</option>
+                  <option value="-100">До −100 dBFS</option>
+                  <option value="-80">До −80 dBFS</option>
+                </select>
+              </div>
+            </div>
+            <div class="panel-footer">
+              <p>Для мультитрека выделите фрагмент в Playlist, включите Song и сохраните проект.</p>
+              <div class="button-group">
+                <button id="inspect" type="submit" class="button secondary">Только плагины</button>
+                <button id="prepare" type="submit" class="button primary">Подготовить мультитрек<span aria-hidden="true"> →</span></button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <section id="capture" class="panel" hidden>
+          <h2>Рендер в FL Studio</h2>
+          <ol class="instructions">
+            <li>
+              <h3>Сохраните стемы в WAV</h3>
+              <p id="wav-instructions">Откройте экспорт WAV в выбранном окне. В поле имени файла вставьте путь ниже.</p>
+              <div class="field-row path">
+                <input id="raw-path" readonly aria-label="Путь для экспорта WAV">
+                <button id="copy-wav" type="button" class="button secondary">Копировать путь</button>
+              </div>
+              <p>В диалоге рендера проверьте режим <strong>Song</strong> и длину красного выделения. Включите <strong>Split mixer tracks</strong>. Выберите <strong>Cut remainder</strong> и отключите <strong>Dithering</strong>. Нажмите <strong>Start</strong> и дождитесь завершения.</p>
+              <button id="render" type="button" class="button secondary">Открыть экспорт WAV</button>
+            </li>
+            <li>
+              <h3>Сохраните Project Bones</h3>
+              <p>В FL Studio выберите <strong>File → Export → Project bones</strong> и укажите эту папку.</p>
+              <div class="field-row path">
+                <input id="bones-path" readonly aria-label="Папка Project Bones">
+                <button id="copy-bones" type="button" class="button secondary">Копировать путь</button>
+              </div>
+            </li>
+            <li id="live-step">
+              <h3>Параметры открытых плагинов</h3>
+              <p>С настроенным MIDI-мостом можно добавить названия пресетов и значения, доступные через FL Studio.</p>
+              <button id="live" type="button" class="button secondary">Снять параметры</button>
+              <span id="live-result" class="hint" role="status"></span>
+              <details>
+                <summary>Настроить MIDI-мост</summary>
+                <p>Создайте в loopMIDI порты <strong>FL Multitack In</strong> и <strong>FL Multitack Out</strong>. Поместите <a href="bridge.py" download>скрипт</a> в папку <code>Settings\Hardware\FL Multitack</code> внутри User data folder FL Studio.</p>
+                <p>В MIDI Settings включите вход <strong>FL Multitack In</strong> с типом контроллера <strong>FL Multitack</strong>. Входу и выходу <strong>FL Multitack Out</strong> назначьте одинаковый свободный номер порта. Остановите воспроизведение и закройте другие окна проектов.</p>
+              </details>
+            </li>
+          </ol>
+          <label class="check"><input id="confirmed" type="checkbox"> Рендер выделенного фрагмента и экспорт Project Bones завершились</label>
+          <div class="panel-footer">
+            <button id="reset-capture" type="button" class="quiet">Новый экспорт</button>
+            <button id="finish" type="button" class="button primary" disabled>Собрать пакет<span aria-hidden="true"> →</span></button>
+          </div>
+        </section>
+
+        <section id="processing" class="panel" aria-live="polite" hidden>
+          <div class="progress-label"><span class="spinner" aria-hidden="true"></span><h2>Сборка пакета</h2></div>
+          <p id="processing-text">Проверяем каждый WAV и извлекаем сохранённые настройки плагинов.</p>
+          <p id="progress" class="progress-detail"></p>
+        </section>
+
+        <section id="done" class="panel" hidden>
+          <h2>Пакет готов</h2>
+          <p id="done-summary"></p>
+          <p id="plugin-summary" class="hint" hidden></p>
+          <div class="result-list" id="results"></div>
+          <div class="panel-footer">
+            <button id="reset-done" type="button" class="quiet">Новый экспорт</button>
+            <button id="reveal-done" type="button" class="button primary">Открыть папку<span aria-hidden="true"> ↗</span></button>
+          </div>
+        </section>
+      </div>
+
+      <aside class="panel contents">
+        <h2>Состав пакета</h2>
+        <dl>
+          <div><dt><span class="file-icon audio" aria-hidden="true">≋</span> render/</dt><dd>Стемы с сигналом в выбранном формате.</dd></div>
+          <div><dt><span class="file-icon" aria-hidden="true">▤</span> project/</dt><dd>Копия FLP, Project Bones, настройки плагинов, паттерны, клипы и автоматизация.</dd></div>
+          <div><dt><span class="file-icon" aria-hidden="true">{ }</span> manifest.json</dt><dd>Диапазон, измерения и список исключённых стемов.</dd></div>
+        </dl>
+        <div id="active-project" class="current" hidden>
+          <h3 id="active-name"></h3>
+          <p id="selection" class="hint"></p>
+          <button id="reveal" type="button" class="quiet">Открыть папку пакета ↗</button>
+        </div>
+      </aside>
+    </div>
+    <p id="announce" class="sr-only" aria-live="polite"></p>
+  </main>
+</body>
+</html>
