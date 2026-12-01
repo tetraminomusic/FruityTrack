@@ -10,7 +10,6 @@ import midi
 import mixer
 import plugins
 import transport
-import json
 
 HEADER = b"\xf0\x7dFLM"
 REQUEST = HEADER + b"Q"
@@ -32,6 +31,41 @@ def _optional(call, *args):
         return value
     except Exception:
         return None
+
+
+def _json_string(value):
+    escaped = ['"']
+    for char in value:
+        code = ord(char)
+        if char in ('"', '\\'):
+            escaped.append('\\' + char)
+        elif 32 <= code < 127:
+            escaped.append(char)
+        elif code <= 0xFFFF:
+            escaped.append('\\u%04x' % code)
+        else:
+            code -= 0x10000
+            escaped.append('\\u%04x\\u%04x' % (0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF)))
+    return ''.join(escaped) + '"'
+
+
+def _json_value(value):
+    # FL Studio's embedded interpreter does not always ship the json module.
+    if isinstance(value, str):
+        return _json_string(value)
+    if value is True:
+        return 'true'
+    if value is False:
+        return 'false'
+    if value is None:
+        return 'null'
+    if isinstance(value, int) or (isinstance(value, float) and -float('inf') < value < float('inf')):
+        return repr(value)
+    raise TypeError('Unsupported MIDI snapshot value')
+
+
+def _encode_record(record):
+    return ('{' + ','.join(_json_string(key) + ':' + _json_value(value) for key, value in record.items()) + '}\n').encode('ascii')
 
 
 def _state():
@@ -76,19 +110,24 @@ def _snapshot():
         raise RuntimeError("Stop playback and recording before taking the snapshot.")
     if initial["changed_flag"] != 0:
         raise RuntimeError("Save the current FL Studio project before taking the snapshot.")
-    yield dict(initial, type="session", schema_version=1, midi_api=general.getVersion(),
-               project_title=_optional(general.getProjectTitle))
-    for index in range(channels.channelCount(True)):
+    api_version = general.getVersion()
+    yield dict(initial, type="session", schema_version=1, midi_api=api_version,
+               project_title=_optional(getattr(general, "getProjectTitle", None)))
+    # Before API 33, channel metadata uses the currently visible channel group.
+    global_channels = api_version >= 33
+    index_mode = (True,) if global_channels else ()
+    for index in range(channels.channelCount(global_channels)):
+        global_index = index if global_channels else channels.getChannelIndex(index)
         yield {
             "type": "channel",
-            "index": index,
-            "name": _optional(channels.getChannelName, index, True),
-            "mixer_target": _optional(channels.getTargetFxTrack, index, True),
-            "volume_db": _optional(channels.getChannelVolume, index, 1, True),
-            "pan": _optional(channels.getChannelPan, index, True),
-            "muted": _optional(channels.isChannelMuted, index, True),
+            "index": global_index,
+            "name": _optional(channels.getChannelName, index, *index_mode),
+            "mixer_target": _optional(channels.getTargetFxTrack, index, *index_mode),
+            "volume_db": _optional(channels.getChannelVolume, index, 1, *index_mode),
+            "pan": _optional(channels.getChannelPan, index, *index_mode),
+            "muted": _optional(channels.isChannelMuted, index, *index_mode),
         }
-        yield from _plugin("channel", index)
+        yield from _plugin("channel", global_index)
     count = mixer.getTrackCount() + 1 if hasattr(mixer, "getTrackCount") else mixer.trackCount() - 1
     for index in range(count):
         yield {
@@ -127,6 +166,10 @@ def OnSysEx(event):
     _active = _snapshot()
 
 
+def OnInit():
+    print("FruityTrack MIDI bridge ready (compatible with API 30).")
+
+
 def OnIdle():
     global _active, _pending, _sequence
     if _active is None and not _pending:
@@ -138,15 +181,15 @@ def OnIdle():
                 return
             try:
                 record = next(_active)
+                if record is None:
+                    continue
+                _pending = _encode_record(record)
             except StopIteration:
                 _active = None
                 return
             except Exception as exc:
-                record = {"type": "error", "message": str(exc)}
+                _pending = _encode_record({"type": "error", "message": str(exc)[:1024]})
                 _active = None
-            if record is None:
-                continue
-            _pending = json.dumps(record, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
         frame, _pending = _pending[:192], _pending[192:]
         device.midiOutSysex(ANSWER + _nonce + ("%06x" % _sequence).encode("ascii") + frame + b"\xf7")
         _sequence += 1
