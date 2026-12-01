@@ -4,13 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>FL Multitack</title>
+  <title>FruityTrack</title>
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
   <link rel="stylesheet" href="app.css">
   <script defer src="app.js"></script>
 </head>
 <body>
   <header class="top">
-    <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><strong>FL Multitack</strong></div>
+    <div class="brand"><img class="mark" src="logo.svg" alt="" width="38" height="38"><strong>FruityTrack</strong></div>
     <div class="top-actions"><span class="version">v{{.Version}}</span><button id="exit" class="quiet" type="button">Выйти</button></div>
   </header>
 
@@ -46,8 +47,15 @@
               <button id="browse" type="button" class="button secondary">Выбрать</button>
             </div>
 
-            <label for="destination">Куда сохранить пакет</label>
-            <input id="destination" name="destination" spellcheck="false" required>
+            <p class="hint" id="project-hint" hidden></p>
+            <select id="project-candidates" aria-label="Недавние проекты FL Studio" hidden></select>
+
+            <label for="destination">Куда сохранить ZIP-архив</label>
+            <div class="field-row">
+              <input id="destination" name="destination" spellcheck="false" required>
+              <button id="browse-destination" type="button" class="button secondary">Выбрать папку</button>
+            </div>
+            <button id="reveal-last" type="button" class="quiet" hidden>Показать последний ZIP ↗</button>
 
             <div class="two">
               <div>
@@ -57,7 +65,8 @@
                   <option value="mp3">MP3 · 320 кбит/с</option>
                   <option value="both">WAV и MP3 · 320 кбит/с</option>
                 </select>
-                <p id="encoder-hint" class="hint" hidden>Для MP3 нужен FFmpeg рядом с программой либо в PATH. Откройте приложение заново после установки.</p>
+                <p id="encoder-hint" class="hint" hidden>Для MP3 требуется FFmpeg.</p>
+                <button id="install-ffmpeg" type="button" class="quiet" hidden>Установить FFmpeg</button>
               </div>
               <div>
                 <label for="threshold">Исключать стемы с пиком</label>
@@ -125,13 +134,14 @@
         </section>
 
         <section id="done" class="panel" hidden>
-          <h2>Пакет готов</h2>
+          <h2>ZIP-архив готов</h2>
+          <p id="done-archive" class="archive-path"></p>
           <p id="done-summary"></p>
           <p id="plugin-summary" class="hint" hidden></p>
           <div class="result-list" id="results"></div>
           <div class="panel-footer">
             <button id="reset-done" type="button" class="quiet">Новый экспорт</button>
-            <button id="reveal-done" type="button" class="button primary">Открыть папку<span aria-hidden="true"> ↗</span></button>
+            <button id="reveal-done" type="button" class="button primary">Показать ZIP<span aria-hidden="true"> ↗</span></button>
           </div>
         </section>
       </div>
@@ -146,7 +156,7 @@
         <div id="active-project" class="current" hidden>
           <h3 id="active-name"></h3>
           <p id="selection" class="hint"></p>
-          <button id="reveal" type="button" class="quiet">Открыть папку пакета ↗</button>
+          <button id="reveal" type="button" class="quiet">Открыть рабочую папку ↗</button>
         </div>
       </aside>
     </div>

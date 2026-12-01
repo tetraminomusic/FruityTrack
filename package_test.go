@@ -1,12 +1,14 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -86,6 +88,29 @@ func TestScanWaveFormats(t *testing.T) {
 	}
 }
 
+func TestResolveOpenStudioProject(t *testing.T) {
+	name := "Мой микс v.2.flp"
+	first := filepath.Join(t.TempDir(), name)
+	second := filepath.Join(t.TempDir(), name)
+	mustWrite(t, first, syntheticFLP())
+	mustWrite(t, second, syntheticFLP())
+	window := studioWindow{ID: "42", Title: "Мой микс v.2* - FL Studio 26"}
+	got := resolveStudioProject(t.Context(), window, projectHistory{Folders: []string{first}})
+	if got.Project != first || len(got.Choices) != 0 {
+		t.Fatalf("expected a unique match: %+v", got)
+	}
+	history := projectHistory{Recent: []string{first, first, second}}
+	got = resolveStudioProject(t.Context(), window, history)
+	if got.Project != "" || len(got.Choices) != 2 {
+		t.Fatalf("expected to keep both ambiguous choices: %+v", got)
+	}
+	window.Document = second
+	got = resolveStudioProject(t.Context(), window, history)
+	if got.Project != second || len(got.Choices) != 0 {
+		t.Fatalf("expected to prefer the document path: %+v", got)
+	}
+}
+
 func TestPackageKeepsWAVAfterRetry(t *testing.T) {
 	job := newTestJob(t, "wav", encoder{})
 	input := filepath.Dir(job.RawPath)
@@ -114,18 +139,21 @@ func TestPackageKeepsWAVAfterRetry(t *testing.T) {
 	if got.Kept != 1 || got.Excluded != 1 || got.Plugins == nil || got.Selection == nil || got.Selection.End != 384 {
 		t.Fatalf("unexpected export: %+v", got)
 	}
-	wave, err := os.ReadFile(filepath.Join(job.Root, "render", filepath.Base(sound)))
-	if err != nil || !bytes.Equal(wave, audio) {
+	contents := readTestArchive(t, got.Archive)
+	if !bytes.Equal(contents["render/"+filepath.Base(sound)], audio) {
 		t.Fatal("kept WAV was not copied byte for byte")
 	}
-	if _, err := os.Stat(filepath.Join(job.Root, "render", filepath.Base(quiet))); !errors.Is(err, os.ErrNotExist) {
+	if _, exists := contents["render/"+filepath.Base(quiet)]; exists {
 		t.Fatal("silent file leaked into render")
 	}
-	copied, err := os.ReadFile(filepath.Join(job.Root, projectDir, job.ProjectName))
-	if err != nil || !bytes.Equal(copied, syntheticFLP()) {
+	if !bytes.Equal(contents[projectDir+"/"+job.ProjectName], syntheticFLP()) {
 		t.Fatal("FLP copy differs")
 	}
-	if _, err := os.Stat(filepath.Join(job.Root, workingDir)); !errors.Is(err, os.ErrNotExist) {
+	if !bytes.Equal(contents[projectDir+"/"+bonesDir+"/channel.fst"], []byte{1, 2, 3}) ||
+		!json.Valid(contents["manifest.json"]) {
+		t.Fatal("missing Project Bones or manifest")
+	}
+	if _, err := os.Stat(job.Root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("staging folder was not removed")
 	}
 }
@@ -146,13 +174,40 @@ func TestMP3WithFFmpeg(t *testing.T) {
 	if report.Kept != 1 || report.Excluded != 1 || len(report.Stems[1].Audio) != 2 {
 		t.Fatalf("both-format export is incomplete: %+v", report)
 	}
-	data, err := os.ReadFile(filepath.Join(job.Root, "render", "Stems.mp3"))
-	if err != nil || len(data) < 40000 || string(data[:3]) != "ID3" {
-		t.Fatalf("invalid MP3: %v", err)
+	data := readTestArchive(t, report.Archive)["render/Stems.mp3"]
+	if len(data) < 40000 || string(data[:3]) != "ID3" {
+		t.Fatalf("invalid MP3 (%d bytes)", len(data))
 	}
-	if err := decodeMP3WithFFmpeg(t.Context(), path, filepath.Join(job.Root, "render", "Stems.mp3")); err != nil {
+	output := filepath.Join(t.TempDir(), "Stems.mp3")
+	mustWrite(t, output, data)
+	if err := decodeMP3WithFFmpeg(t.Context(), path, output); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func readTestArchive(t *testing.T, path string) map[string][]byte {
+	t.Helper()
+	archive, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	contents := make(map[string][]byte)
+	for _, entry := range archive.File {
+		if entry.FileInfo().IsDir() {
+			continue
+		}
+		reader, err := entry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(reader)
+		if err := errors.Join(err, reader.Close()); err != nil {
+			t.Fatal(err)
+		}
+		contents[entry.Name] = data
+	}
+	return contents
 }
 
 func newTestJob(t *testing.T, format string, codec encoder) *exportJob {
@@ -258,7 +313,7 @@ func TestInspectPluginsFromLocalInterface(t *testing.T) {
 	little.PutUint32(data[18:], uint32(len(data)-22))
 	mustWrite(t, path, data)
 
-	a := &app{origin: "http://127.0.0.1:12345", token: hex.EncodeToString(make([]byte, 32)), phase: "setup", ctx: t.Context()}
+	a := &app{origin: "http://127.0.0.1:12345", token: hex.EncodeToString(make([]byte, 32)), phase: "setup", ctx: t.Context(), configDir: t.TempDir()}
 	handler := a.routes()
 	payload, err := json.Marshal(exportOptions{Project: path, Destination: source, Mode: "plugins"})
 	if err != nil {
@@ -291,11 +346,20 @@ func TestInspectPluginsFromLocalInterface(t *testing.T) {
 		report.Plugins.Structured != 1 || report.RenderMode != "saved_flp_plugin_report" {
 		t.Fatalf("unexpected report: %+v", report)
 	}
-	rawDir := filepath.Join(job.Root, projectDir, pluginReportDir, "raw")
-	if entries, err := os.ReadDir(rawDir); err != nil || len(entries) != 1 {
-		t.Fatalf("missing original state: %v, %v", entries, err)
+	rawDir := projectDir + "/" + pluginReportDir + "/raw/"
+	var states int
+	for name := range readTestArchive(t, report.Archive) {
+		if strings.HasPrefix(name, rawDir) {
+			states++
+		}
+		if strings.HasPrefix(name, "render/") {
+			t.Fatal("plugins-only report archived audio")
+		}
 	}
-	if _, err := os.Stat(filepath.Join(job.Root, "render")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("plugins-only report created an audio directory")
+	if states != 1 {
+		t.Fatalf("want one original state, got %d", states)
+	}
+	if prefs := loadPreferences(a.configDir); prefs.destination() != source || prefs.Archive != report.Archive {
+		t.Fatalf("archive history was not saved: %+v", prefs)
 	}
 }

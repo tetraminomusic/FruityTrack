@@ -37,6 +37,8 @@ type app struct {
 	job       *exportJob
 	report    *manifest
 	codec     encoder
+	configDir string
+	prefs     preferences
 	shutdown  chan struct{}
 	ctx       context.Context
 }
@@ -90,9 +92,10 @@ func run(listenOnly bool) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	config := appConfigDir()
 	a := &app{
 		token: hex.EncodeToString(key[:]), origin: "http://" + listener.Addr().String(), phase: "setup",
-		codec: findEncoder(), shutdown: make(chan struct{}, 1), ctx: ctx,
+		codec: findEncoder(), configDir: config, prefs: loadPreferences(config), shutdown: make(chan struct{}, 1), ctx: ctx,
 	}
 	server := &http.Server{Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	go func() {
@@ -127,8 +130,9 @@ func (a *app) routes() http.Handler {
 		page.Execute(w, struct{ Version string }{version})
 	})
 	for path, content := range map[string]string{
-		"app.css": "text/css; charset=utf-8",
-		"app.js":  "text/javascript; charset=utf-8",
+		"app.css":  "text/css; charset=utf-8",
+		"app.js":   "text/javascript; charset=utf-8",
+		"logo.svg": "image/svg+xml",
 	} {
 		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, _ *http.Request) {
 			data, _ := assets.ReadFile("ui/" + path)
@@ -143,10 +147,13 @@ func (a *app) routes() http.Handler {
 		w.Write(data)
 	})
 	mux.HandleFunc("GET /api/status", a.status)
-	mux.HandleFunc("GET /api/windows", func(w http.ResponseWriter, _ *http.Request) {
-		writeReply(w, studioWindows())
+	mux.HandleFunc("GET /api/windows", func(w http.ResponseWriter, r *http.Request) {
+		writeReply(w, discoverStudioProjects(r.Context()))
 	})
 	mux.HandleFunc("POST /api/browse", a.browse)
+	mux.HandleFunc("POST /api/browse-destination", a.browseDestination)
+	mux.HandleFunc("POST /api/install-ffmpeg", a.installFFmpeg)
+	mux.HandleFunc("POST /api/reveal-last", a.revealLast)
 	mux.HandleFunc("POST /api/prepare", a.prepare)
 	mux.HandleFunc("POST /api/render", a.render)
 	mux.HandleFunc("POST /api/live", a.live)
@@ -176,11 +183,10 @@ func (a *app) routes() http.Handler {
 func (a *app) status(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	home, _ := os.UserHomeDir()
 	writeReply(w, map[string]any{
 		"phase": a.phase, "progress": a.progress, "error": a.lastError, "job": a.job,
 		"report": a.report, "mp3": a.codec.path != "", "platform": runtime.GOOS,
-		"destination": filepath.Join(home, "Documents", "FL Multitack Exports"),
+		"destination": a.prefs.destination(), "last_archive": a.prefs.Archive, "ffmpeg_available": ffmpegSource().URL != "",
 	})
 }
 
@@ -191,6 +197,50 @@ func (a *app) browse(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	writeReply(w, map[string]string{"path": path})
+}
+
+func (a *app) browseDestination(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Initial string `json:"initial"`
+	}
+	if !readRequest(w, r, &body) {
+		return
+	}
+	initial := body.Initial
+	if !filepath.IsAbs(initial) {
+		a.mu.Lock()
+		initial = a.prefs.destination()
+		a.mu.Unlock()
+	}
+	destination, err := browseDestination(initial)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeReply(w, map[string]string{"path": destination})
+}
+
+func (a *app) installFFmpeg(w http.ResponseWriter, _ *http.Request) {
+	a.mu.Lock()
+	if a.phase != "setup" || a.codec.path != "" || ffmpegSource().URL == "" {
+		a.mu.Unlock()
+		fail(w, errors.New("установка FFmpeg сейчас недоступна"))
+		return
+	}
+	a.phase, a.progress, a.lastError = "installing", "Подготавливаю загрузку…", ""
+	a.mu.Unlock()
+	go func() {
+		codec, err := installFFmpeg(a.ctx, a.configDir, a.setProgress)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.phase, a.progress = "setup", ""
+		if err != nil {
+			a.lastError = err.Error()
+		} else {
+			a.codec = codec
+		}
+	}()
+	writeReply(w, map[string]bool{"ok": true})
 }
 
 func (a *app) prepare(w http.ResponseWriter, r *http.Request) {
@@ -219,7 +269,10 @@ func (a *app) prepare(w http.ResponseWriter, r *http.Request) {
 			fail(w, errors.New("обновите список и выберите открытое окно FL Studio"))
 			return
 		}
-		if !windowMatchesProject(target.Title, options.Project) {
+		if options.Project == "" {
+			options.Project = resolveStudioProject(r.Context(), target, readProjectHistory(r.Context())).Project
+		}
+		if !windowMatchesProject(target, options.Project) {
 			fail(w, errors.New("имя выбранного FLP отличается от проекта в заголовке окна FL Studio"))
 			return
 		}
@@ -247,7 +300,7 @@ func (a *app) prepare(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			a.phase, a.lastError = "setup", err.Error()
 		} else if pluginsOnly {
-			a.report, a.phase = report, "done"
+			a.completeArchive(job, report)
 		} else {
 			a.job, a.phase = job, "capture"
 		}
@@ -326,10 +379,19 @@ func (a *app) finish(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			a.phase, a.lastError = "capture", err.Error()
 		} else {
-			a.report, a.phase = report, "done"
+			a.completeArchive(job, report)
 		}
 	}()
 	writeReply(w, map[string]bool{"ok": true})
+}
+
+// Caller holds the app mutex.
+func (a *app) completeArchive(job *exportJob, report *manifest) {
+	a.prefs = preferences{Destination: job.Options.Destination, Archive: report.Archive}
+	if err := savePreferences(a.configDir, a.prefs); err != nil {
+		report.Warnings = append(report.Warnings, "Не удалось запомнить папку сохранения.")
+	}
+	a.report, a.phase = report, "done"
 }
 
 func (a *app) setProgress(progress string) {
@@ -340,8 +402,12 @@ func (a *app) setProgress(progress string) {
 
 func (a *app) reveal(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
-	job := a.job
+	job, report := a.job, a.report
 	a.mu.Unlock()
+	if report != nil && report.Archive != "" {
+		showArchive(w, report.Archive)
+		return
+	}
 	if job == nil {
 		fail(w, errors.New("папка ещё не создана"))
 		return
@@ -353,10 +419,30 @@ func (a *app) reveal(w http.ResponseWriter, _ *http.Request) {
 	writeReply(w, map[string]bool{"ok": true})
 }
 
+func (a *app) revealLast(w http.ResponseWriter, _ *http.Request) {
+	a.mu.Lock()
+	archive := a.prefs.Archive
+	a.mu.Unlock()
+	showArchive(w, archive)
+}
+
+func showArchive(w http.ResponseWriter, path string) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		fail(w, errors.New("последний ZIP перемещён или удалён"))
+		return
+	}
+	if err := revealArchive(path); err != nil {
+		fail(w, err)
+		return
+	}
+	writeReply(w, map[string]bool{"ok": true})
+}
+
 func (a *app) reset(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.phase == "processing" || a.phase == "preparing" || a.phase == "reading" {
+	if a.phase == "processing" || a.phase == "preparing" || a.phase == "reading" || a.phase == "installing" {
 		fail(w, errors.New("дождитесь завершения текущего действия"))
 		return
 	}
@@ -367,7 +453,7 @@ func (a *app) reset(w http.ResponseWriter, _ *http.Request) {
 func (a *app) exit(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.phase == "processing" || a.phase == "preparing" || a.phase == "reading" {
+	if a.phase == "processing" || a.phase == "preparing" || a.phase == "reading" || a.phase == "installing" {
 		fail(w, errors.New("дождитесь завершения текущего действия"))
 		return
 	}

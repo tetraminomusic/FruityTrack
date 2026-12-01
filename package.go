@@ -20,7 +20,7 @@ import (
 	"flmultitack/flp"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 const workingDir = "work"
 const rawDir = "wav"
 const projectDir = "project"
@@ -80,6 +80,7 @@ type manifest struct {
 	Stems         []stem         `json:"stems"`
 	Kept          int            `json:"kept"`
 	Excluded      int            `json:"excluded"`
+	Archive       string         `json:"archive_path,omitempty"`
 	Warnings      []string       `json:"warnings,omitempty"`
 }
 
@@ -88,6 +89,11 @@ type encoder struct {
 }
 
 func findEncoder() encoder {
+	if managed := managedFFmpeg(appConfigDir()); managed != "" {
+		if info, err := os.Stat(managed); err == nil && info.Mode().IsRegular() {
+			return encoder{path: managed}
+		}
+	}
 	executable, _ := os.Executable()
 	name := "ffmpeg" + platformExeSuffix()
 	nextToApp := filepath.Join(filepath.Dir(executable), name)
@@ -139,7 +145,7 @@ func prepareExport(opts exportOptions, window studioWindow, codec encoder) (_ *e
 	pluginPython := findPluginPython()
 	if pluginPython == "" {
 		if runtime.GOOS == "windows" {
-			return nil, errors.New("распакуйте весь архив FL Multitack, включая папку runtime рядом с EXE")
+			return nil, errors.New("распакуйте весь архив FruityTrack, включая папку runtime рядом с EXE")
 		}
 		return nil, errors.New("для разбора плагинов нужен Python 3.9+ в PATH или в Homebrew")
 	}
@@ -184,7 +190,7 @@ func prepareExport(opts exportOptions, window studioWindow, codec encoder) (_ *e
 	if len(prefix) > 48 {
 		prefix = prefix[:48]
 	}
-	root, err := os.MkdirTemp(opts.Destination, string(prefix)+"-"+time.Now().Format("20060102-150405")+"-")
+	root, err := os.MkdirTemp(opts.Destination, ".flm-work-"+string(prefix)+"-"+time.Now().Format("20060102-150405")+"-")
 	if err != nil {
 		return nil, err
 	}
@@ -327,15 +333,9 @@ func (job *exportJob) finish(ctx context.Context, progress func(string)) (*manif
 		return nil, err
 	}
 
-	// Remove only the WAV files analyzed from the app's unique staging folder.
-	for _, name := range inputs {
-		if err := os.Remove(filepath.Join(raw, name)); err != nil {
-			report.Warnings = append(report.Warnings, "Временные WAV частично остались в work/wav.")
-			break
-		}
+	if err := os.RemoveAll(job.Root); err != nil {
+		report.Warnings = append(report.Warnings, "Часть рабочей папки осталась на диске.")
 	}
-	os.Remove(raw)
-	os.Remove(filepath.Dir(raw))
 	return report, nil
 }
 
@@ -360,6 +360,9 @@ func (job *exportJob) finishPlugins(ctx context.Context, progress func(string)) 
 	if err := job.publish(ctx, stage, report, false, progress); err != nil {
 		return nil, err
 	}
+	if err := os.RemoveAll(job.Root); err != nil {
+		report.Warnings = append(report.Warnings, "Часть рабочей папки осталась на диске.")
+	}
 	return report, nil
 }
 
@@ -376,29 +379,9 @@ func (job *exportJob) publish(ctx context.Context, stage string, report *manifes
 	if err := writeMixGuide(stage, render); err != nil {
 		return err
 	}
-	return publishPackage(job.Root, stage, render)
-}
-
-func publishPackage(root, stage string, render bool) error {
-	// manifest.json is the commit marker and becomes visible last.
-	names := []string{filepath.Join(projectDir, pluginReportDir), "FOR_MIX_REVIEW.md", "manifest.json"}
-	if render {
-		names = append([]string{"render"}, names...)
-	}
-	for _, name := range names {
-		if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("результат %q уже существует или недоступен", name)
-		}
-	}
-	for i, name := range names {
-		if err := os.Rename(filepath.Join(stage, name), filepath.Join(root, name)); err != nil {
-			for _, published := range names[:i] {
-				os.Rename(filepath.Join(root, published), filepath.Join(stage, published))
-			}
-			return err
-		}
-	}
-	return nil
+	progress("Записываю ZIP-архив…")
+	report.Archive, err = job.writeArchive(ctx, stage)
+	return err
 }
 
 func hasProjectBones(root string) (bool, error) {

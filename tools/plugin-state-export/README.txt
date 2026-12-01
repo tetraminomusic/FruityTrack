@@ -1,9 +1,9 @@
-FL Multitack — расширенная выгрузка данных плагинов
+FruityTrack — расширенная выгрузка данных плагинов
 
 Команда из корня проекта:
   python3 tools/plugin-state-export/export.py "song.flp" "Project Bones" "output-dir"
 
-Нужны Python 3.9+ и Go 1.24+. Команда запускает FL Multitack -inspect для построения
+Нужны Python 3.9+ и Go 1.24+. Команда запускает FruityTrack -inspect для построения
 каталога экземпляров. Если каталог уже есть в UTF-8, его можно передать флагом
 --inventory; в этом режиме Go не нужен. Выходная папка должна быть новой.
 

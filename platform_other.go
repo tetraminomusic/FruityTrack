@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 )
 
 func studioWindows() []studioWindow { return nil }
@@ -37,3 +38,11 @@ func receiveLive(context.Context) (*midiReply, error) {
 }
 
 func openWave(path string) (*os.File, error) { return os.Open(path) }
+
+func platformProjectHistory(context.Context) projectHistory { return projectHistory{} }
+
+func browseDestination(string) (string, error) {
+	return "", errors.New("системный выбор папки доступен на Windows и macOS")
+}
+
+func revealArchive(path string) error { return openTarget(filepath.Dir(path)) }

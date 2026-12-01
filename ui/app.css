@@ -18,12 +18,7 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 [hidden] { display: none !important; }
 .top { background: #151213; border-bottom: 1px solid #2c2626; display: flex; padding: 0 max(24px, calc((100% - 1120px) / 2)); height: 66px; align-items: center; justify-content: space-between; gap: 12px; }
-.brand, .top-actions, .mark { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .brand strong { font-size: 17px; letter-spacing: -.015em; }
-.mark { height: 34px; width: 34px; justify-content: center; gap: 2px; border-radius: 9px; color: #2d1608; background: #f8a450; }
-.mark i { width: 2px; height: 8px; border-radius: 2px; background: currentColor; }
-.mark i:nth-child(2), .mark i:nth-child(4) { height: 14px; }
-.mark i:nth-child(3) { height: 20px; }
 .version { color: var(--quiet); font-size: 12px; }
 main { width: min(1120px, calc(100% - 48px)); margin: 54px auto; }
 .heading { margin: 0 0 29px; }
@@ -103,3 +98,8 @@ code { overflow-wrap: anywhere; }
 
 .button-group { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 @media (max-width: 520px) { .button-group { justify-content: flex-start; } }
+
+.brand, .top-actions { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.mark { display: block; width: 40px; height: 40px; }
+#project-candidates { margin-top: 6px; }
+.archive-path { overflow-wrap: anywhere; margin-bottom: 10px; }

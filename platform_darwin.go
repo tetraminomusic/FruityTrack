@@ -4,11 +4,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 )
 
@@ -29,22 +27,6 @@ function run(argv) {
     }
     return JSON.stringify(matches)
 }`
-
-func studioWindows() []studioWindow {
-	result, err := exec.Command("/usr/bin/osascript", "-l", "JavaScript", "-e", runningStudioScript).Output()
-	if err != nil {
-		return nil
-	}
-	var windows []studioWindow
-	if err := json.Unmarshal(result, &windows); err != nil {
-		return nil
-	}
-	for i := range windows {
-		pid, _ := strconv.ParseUint(windows[i].ID, 10, 32)
-		windows[i].PID = uint32(pid)
-	}
-	return windows
-}
 
 func startStudioRender(window studioWindow) error {
 	result, err := exec.Command("/usr/bin/osascript", "-l", "JavaScript", "-e", runningStudioScript, window.ID).Output()
@@ -68,6 +50,34 @@ func browseProject() (string, error) {
 		return "", errors.New("выберите файл с расширением .flp")
 	}
 	return path, nil
+}
+
+func browseDestination(initial string) (string, error) {
+	const prompt = `
+on run argv
+    set caption to "Куда сохранить ZIP-архив FruityTrack?"
+    if (count of argv) is 1 then
+        set initialFolder to (POSIX file (item 1 of argv)) as alias
+        return POSIX path of (choose folder with prompt caption default location initialFolder)
+    end if
+    return POSIX path of (choose folder with prompt caption)
+end run`
+	args := []string{"-e", prompt}
+	if st, err := os.Stat(initial); err == nil && st.IsDir() {
+		args = append(args, initial)
+	}
+	output, err := exec.Command("/usr/bin/osascript", args...).CombinedOutput()
+	if err != nil {
+		if strings.Contains(string(output), "(-128)") {
+			return "", nil
+		}
+		return "", errors.New("не удалось открыть системный выбор папки")
+	}
+	return strings.TrimSuffix(string(output), "\n"), nil
+}
+
+func revealArchive(path string) error {
+	return exec.Command("/usr/bin/open", "-R", path).Run()
 }
 
 func platformExeSuffix() string { return "" }

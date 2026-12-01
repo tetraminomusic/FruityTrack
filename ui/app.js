@@ -5,6 +5,10 @@ let state;
 let pollTimer;
 let exited = false;
 let pluginsOnly = false;
+let studioProjects = [];
+let autoProject = "";
+let refreshingWindows = false;
+let browsing = false;
 
 async function request(path, data) {
   const options = data === undefined ? {} : {
@@ -41,7 +45,7 @@ function action(button, handler) {
 function updateStatus(next) {
   const oldPhase = state?.phase;
   state = next;
-  const panel = {preparing: "setup", reading: "capture"}[state.phase] || state.phase;
+  const panel = {preparing: "setup", reading: "capture", installing: "setup"}[state.phase] || state.phase;
   for (const id of ["setup", "capture", "processing", "done"]) {
     $(id).hidden = id !== panel;
   }
@@ -52,9 +56,15 @@ function updateStatus(next) {
   }
   if (state.error || oldPhase !== state.phase) showError(state.error);
   $("encoder-hint").hidden = state.mp3;
+  $("encoder-hint").textContent = state.phase === "installing"
+    ? state.progress : "Для MP3 требуется FFmpeg.";
+  $("install-ffmpeg").hidden = state.mp3 || !state.ffmpeg_available;
+  $("install-ffmpeg").disabled = state.phase !== "setup";
+  $("reveal-last").hidden = !state.last_archive;
+  $("reveal-last").title = state.last_archive || "";
   for (const option of $("format").options) option.disabled = !state.mp3 && option.value !== "wav";
   if (!state.mp3) $("format").value = "wav";
-  const working = ["preparing", "reading", "processing"].includes(state.phase);
+  const working = ["preparing", "reading", "processing", "installing"].includes(state.phase);
   const mac = state.platform === "darwin";
   const studioSupported = mac || state.platform === "windows";
   $("prepare").disabled = working || !studioSupported || !$("window").value;
@@ -63,6 +73,7 @@ function updateStatus(next) {
   $("inspect").textContent = state.phase === "preparing" && pluginsOnly ? "Читаю проект…" : "Только плагины";
   $("refresh").disabled = !studioSupported || working;
   $("browse").disabled = !studioSupported || working;
+  $("browse-destination").disabled = !studioSupported || working;
   $("live-step").hidden = state.platform !== "windows";
   if (mac) {
     $("render").textContent = "Перейти в FL Studio";
@@ -81,7 +92,7 @@ function updateStatus(next) {
     state.job?.live_selection ? "Параметры сохранены." : "";
   $("progress").textContent = state.progress || "";
   const job = state.job;
-  $("active-project").hidden = !job;
+  $("active-project").hidden = !job || state.phase === "done";
   if (job) {
     $("active-name").textContent = job.project_name;
     const span = job.live_selection || job.saved_selection;
@@ -93,6 +104,7 @@ function updateStatus(next) {
   }
   if (state.report && oldPhase !== "done") {
     const report = state.report;
+    $("done-archive").textContent = report.archive_path || "";
     const renderIncluded = report.render_mode !== "saved_flp_plugin_report";
     $("done-summary").hidden = !renderIncluded;
     $("done-summary").textContent = renderIncluded
@@ -126,18 +138,52 @@ async function refreshStatus() {
 }
 
 async function refreshWindows() {
+  if (refreshingWindows) return;
+  refreshingWindows = true;
+  try {
+    updateWindows(await request("windows") || []);
+  } finally {
+    refreshingWindows = false;
+  }
+}
+
+function updateWindows(windows) {
   const selected = $("window").value;
-  const windows = await request("windows") || [];
+  studioProjects = windows;
   const select = $("window");
   select.replaceChildren();
   if (!windows.length) select.append(new Option("FL Studio не найдена", ""));
   for (const window of windows) select.append(new Option(window.title, window.id));
   if (windows.some((window) => window.id === selected)) select.value = selected;
   $("windows-hint").textContent = windows.length
-    ? "Для мультитрека укажите сохранённый FLP этого проекта."
-    : "Для мультитрека откройте FL Studio и нажмите «Обновить». Для разбора плагинов достаточно FLP.";
+    ? "FruityTrack проверяет проект выбранного окна."
+    : "Откройте проект в FL Studio или выберите FLP для разбора.";
+  fillProjectFromWindow(false);
   $("prepare").disabled = !windows.length || state.phase !== "setup";
 }
+
+function fillProjectFromWindow(changed) {
+  const match = studioProjects.find((item) => item.id === $("window").value);
+  const field = $("project");
+  const hint = $("project-hint");
+  const choices = $("project-candidates");
+  const previous = autoProject;
+  autoProject = match?.project || "";
+  if (changed || !field.value || field.value === previous) field.value = autoProject;
+  choices.replaceChildren();
+  choices.hidden = !match?.choices?.length;
+  if (!choices.hidden) {
+    choices.append(new Option("Выбрать из недавних проектов…", ""));
+    for (const path of match.choices) choices.append(new Option(path, path));
+  }
+  hint.hidden = !match;
+  hint.textContent = autoProject && field.value === autoProject
+    ? "FLP найден по открытому проекту."
+    : choices.hidden
+      ? "Сохраните проект и обновите список. Если путь не появится, выберите FLP вручную."
+      : "Укажите нужный файл среди найденных путей.";
+}
+
 
 async function copyPath(id) {
   const input = $(id);
@@ -171,16 +217,44 @@ $("export-form").addEventListener("submit", async (event) => {
 $("confirmed").addEventListener("change", () => {
   $("finish").disabled = state?.phase !== "capture" || !$("confirmed").checked;
 });
+$("window").addEventListener("change", () => fillProjectFromWindow(true));
+$("project-candidates").addEventListener("change", (event) => {
+  if (event.currentTarget.value) $("project").value = event.currentTarget.value;
+});
 action("refresh", refreshWindows);
+window.addEventListener("focus", () => {
+  if (state?.phase === "setup" && !browsing && !exited) {
+    refreshWindows().catch((error) => showError(error.message));
+  }
+});
 action("browse", async () => {
+  browsing = true;
   $("browse").disabled = true;
   try {
     const {path} = await request("browse", {});
     if (path) $("project").value = path;
   } finally {
+    browsing = false;
     $("browse").disabled = false;
   }
 });
+action("browse-destination", async () => {
+  const button = $("browse-destination");
+  browsing = true;
+  button.disabled = true;
+  try {
+    const {path} = await request("browse-destination", {initial: $("destination").value});
+    if (path) $("destination").value = path;
+  } finally {
+    browsing = false;
+    button.disabled = false;
+  }
+});
+action("install-ffmpeg", async () => {
+  await request("install-ffmpeg", {});
+  await refreshStatus();
+});
+action("reveal-last", () => request("reveal-last", {}));
 action("copy-wav", () => copyPath("raw-path"));
 action("copy-bones", () => copyPath("bones-path"));
 action("render", async () => {
@@ -208,7 +282,7 @@ action("exit", async () => {
   exited = true;
   clearTimeout(pollTimer);
   $("exit").disabled = true;
-  document.querySelector("main").textContent = "FL Multitack закрыт. Эту вкладку можно закрыть.";
+  document.querySelector("main").textContent = "FruityTrack закрыт. Эту вкладку можно закрыть.";
 });
 
 async function init() {
