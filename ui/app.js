@@ -9,6 +9,9 @@ let studioProjects = [];
 let autoProject = "";
 let refreshingWindows = false;
 let browsing = false;
+let updateServer = "";
+let updateVersion = "";
+let updating = false;
 
 async function request(path, data) {
   const options = data === undefined ? {} : {
@@ -193,7 +196,7 @@ async function copyPath(id) {
     await navigator.clipboard.writeText(input.value);
     announce("Путь скопирован");
   } catch {
-    announce("Нажмите Ctrl+C, чтобы скопировать выделенный путь");
+    announce(`Нажмите ${state?.platform === "darwin" ? "⌘C" : "Ctrl+C"}, чтобы скопировать выделенный путь`);
   }
 }
 
@@ -285,9 +288,75 @@ action("exit", async () => {
   document.querySelector("main").textContent = "FruityTrack закрыт. Эту вкладку можно закрыть.";
 });
 
+function showUpdateStatus(message) {
+  $("update-status").hidden = !message;
+  $("update-status").textContent = message;
+}
+
+function showUpdateVersion(version = "", notes = "") {
+  updateVersion = version;
+  $("update-notes").hidden = !notes;
+  $("update-notes").textContent = notes;
+  $("download-update").hidden = !version;
+}
+
+async function updateAction(operation) {
+  if (updating) return;
+  updating = true;
+  for (const id of ["update-server", "save-update-server", "suggest-update-server", "check-update", "download-update"]) {
+    $(id).disabled = true;
+  }
+  try {
+    await operation();
+  } catch (error) {
+    showUpdateStatus(error.message);
+  } finally {
+    updating = false;
+    for (const id of ["update-server", "save-update-server", "suggest-update-server", "download-update"]) $(id).disabled = false;
+    $("check-update").disabled = !updateServer;
+  }
+}
+
+async function saveUpdateServer(address) {
+  const {server} = await request("update/settings", {server: address});
+  updateServer = server;
+  $("update-server").value = server;
+  showUpdateVersion();
+  showUpdateStatus(server ? "Сервер сохранён." : "Обновления отключены.");
+}
+
+$("update-settings").addEventListener("submit", (event) => {
+  event.preventDefault();
+  updateAction(() => saveUpdateServer($("update-server").value));
+});
+$("suggest-update-server").addEventListener("click", () => {
+  updateAction(() => saveUpdateServer(state.suggested_update_server));
+});
+$("check-update").addEventListener("click", () => updateAction(async () => {
+  showUpdateVersion();
+  showUpdateStatus("Проверяю версию…");
+  const result = await request("update/check", {});
+  if (result.available) {
+    showUpdateVersion(result.version, result.notes);
+    showUpdateStatus(`Доступна версия ${result.version}.`);
+  } else {
+    showUpdateStatus("Обновлений для этой версии нет.");
+  }
+}));
+$("download-update").addEventListener("click", () => updateAction(async () => {
+  showUpdateStatus("Скачиваю и проверяю ZIP…");
+  const result = await request("update/download", {version: updateVersion});
+  const folder = result.warning ? ` ${result.warning}` : "";
+  showUpdateStatus(`ZIP готов. Распакуйте его и замените текущую сборку.${folder} ${result.path}`);
+}));
+
 async function init() {
   await refreshStatus();
   if (!exited) {
+    updateServer = state.update_server || "";
+    $("update-server").value = updateServer;
+    $("check-update").disabled = !updateServer;
+    $("suggest-update-server").hidden = !state.suggested_update_server;
     if (!$("destination").value) $("destination").value = state.destination;
     await refreshWindows();
   }

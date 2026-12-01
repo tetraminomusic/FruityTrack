@@ -37,6 +37,9 @@ func startStudioRender(window studioWindow) error {
 }
 
 func browseProject() (string, error) {
+	if path, handled := browseInDesktop("", false); handled {
+		return path, nil
+	}
 	const prompt = `POSIX path of (choose file with prompt "Выберите сохранённый проект FL Studio (.flp)")`
 	result, err := exec.Command("/usr/bin/osascript", "-e", prompt).CombinedOutput()
 	if err != nil {
@@ -53,6 +56,12 @@ func browseProject() (string, error) {
 }
 
 func browseDestination(initial string) (string, error) {
+	if st, err := os.Stat(initial); err != nil || !st.IsDir() {
+		initial = ""
+	}
+	if path, handled := browseInDesktop(initial, true); handled {
+		return path, nil
+	}
 	const prompt = `
 on run argv
     set caption to "Куда сохранить ZIP-архив FruityTrack?"
@@ -63,7 +72,7 @@ on run argv
     return POSIX path of (choose folder with prompt caption)
 end run`
 	args := []string{"-e", prompt}
-	if st, err := os.Stat(initial); err == nil && st.IsDir() {
+	if initial != "" {
 		args = append(args, initial)
 	}
 	output, err := exec.Command("/usr/bin/osascript", args...).CombinedOutput()

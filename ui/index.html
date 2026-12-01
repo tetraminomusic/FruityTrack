@@ -146,18 +146,36 @@
         </section>
       </div>
 
-      <aside class="panel contents">
-        <h2>Состав пакета</h2>
-        <dl>
-          <div><dt><span class="file-icon audio" aria-hidden="true">≋</span> render/</dt><dd>Стемы с сигналом в выбранном формате.</dd></div>
-          <div><dt><span class="file-icon" aria-hidden="true">▤</span> project/</dt><dd>Копия FLP, Project Bones, настройки плагинов, паттерны, клипы и автоматизация.</dd></div>
-          <div><dt><span class="file-icon" aria-hidden="true">{ }</span> manifest.json</dt><dd>Диапазон, измерения и список исключённых стемов.</dd></div>
-        </dl>
-        <div id="active-project" class="current" hidden>
-          <h3 id="active-name"></h3>
-          <p id="selection" class="hint"></p>
-          <button id="reveal" type="button" class="quiet">Открыть рабочую папку ↗</button>
-        </div>
+      <aside class="sidebar">
+        <section class="panel contents">
+          <h2>Состав пакета</h2>
+          <dl>
+            <div><dt><span class="file-icon audio" aria-hidden="true">≋</span> render/</dt><dd>Стемы с сигналом в выбранном формате.</dd></div>
+            <div><dt><span class="file-icon" aria-hidden="true">▤</span> project/</dt><dd>Копия FLP, Project Bones, настройки плагинов, паттерны, клипы и автоматизация.</dd></div>
+            <div><dt><span class="file-icon" aria-hidden="true">{ }</span> manifest.json</dt><dd>Диапазон, измерения и список исключённых стемов.</dd></div>
+          </dl>
+          <div id="active-project" class="current" hidden>
+            <h3 id="active-name"></h3>
+            <p id="selection" class="hint"></p>
+            <button id="reveal" type="button" class="quiet">Открыть рабочую папку ↗</button>
+          </div>
+        </section>
+        <details class="panel update-settings">
+          <summary>Обновления FruityTrack</summary>
+          <form id="update-settings">
+            <label for="update-server">Сервер обновлений</label>
+            <input id="update-server" inputmode="url" placeholder="https://…" spellcheck="false">
+            <p class="hint">Пустое поле отключает обновления.</p>
+            <div class="update-actions">
+              <button id="save-update-server" class="button secondary" type="submit">Сохранить</button>
+              <button id="suggest-update-server" class="quiet" type="button" hidden>Сервер FruityHub</button>
+              <button id="check-update" class="quiet" type="button" disabled>Проверить версию</button>
+            </div>
+          </form>
+          <p id="update-status" class="hint" role="status" hidden></p>
+          <p id="update-notes" class="hint" hidden></p>
+          <button id="download-update" class="button primary" type="button" hidden>Скачать ZIP</button>
+        </details>
       </aside>
     </div>
     <p id="announce" class="sr-only" aria-live="polite"></p>

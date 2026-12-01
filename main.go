@@ -45,7 +45,7 @@ type app struct {
 
 func main() {
 	inspect := flag.String("inspect", "", "прочитать FLP и вывести метаданные JSON")
-	listenOnly := flag.Bool("no-open", false, "вывести локальный адрес без запуска браузера")
+	listenOnly := flag.Bool("no-open", false, "вывести локальный адрес без открытия окна")
 	flag.Parse()
 	if *inspect != "" {
 		if err := inspectFile(*inspect, os.Stdout); err != nil {
@@ -54,6 +54,9 @@ func main() {
 		return
 	}
 	if err := run(*listenOnly); err != nil {
+		if !*listenOnly {
+			showDesktopError(err)
+		}
 		log.Fatal(err)
 	}
 }
@@ -98,28 +101,42 @@ func run(listenOnly bool) error {
 		codec: findEncoder(), configDir: config, prefs: loadPreferences(config), shutdown: make(chan struct{}, 1), ctx: ctx,
 	}
 	server := &http.Server{Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	serveResult := make(chan error, 1)
 	go func() {
-		<-a.shutdown
-		cancel()
+		err := server.Serve(listener)
+		if !errors.Is(err, http.ErrServerClosed) {
+			cancel()
+		}
+		serveResult <- err
+	}()
+	go func() {
+		select {
+		case <-a.shutdown:
+		case <-ctx.Done():
+			return
+		}
 		window, done := context.WithTimeout(context.Background(), 3*time.Second)
 		defer done()
-		server.Shutdown(window)
+		if server.Shutdown(window) != nil {
+			server.Close()
+		}
+		cancel()
 	}()
 	url := a.origin + "/" + a.token + "/"
-	if listenOnly || runtime.GOOS != "windows" {
+	var desktopErr error
+	if listenOnly {
 		fmt.Println(url)
+		<-ctx.Done()
+	} else {
+		desktopErr = runDesktop(ctx, url, a.canClose)
 	}
-	if !listenOnly {
-		if err := openTarget(url); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			fmt.Println(url)
-		}
-	}
-	err = server.Serve(listener)
+	cancel()
+	server.Close()
+	err = <-serveResult
 	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+		err = nil
 	}
-	return err
+	return errors.Join(desktopErr, err)
 }
 
 func (a *app) routes() http.Handler {
@@ -130,9 +147,10 @@ func (a *app) routes() http.Handler {
 		page.Execute(w, struct{ Version string }{version})
 	})
 	for path, content := range map[string]string{
-		"app.css":  "text/css; charset=utf-8",
-		"app.js":   "text/javascript; charset=utf-8",
-		"logo.svg": "image/svg+xml",
+		"app.css":        "text/css; charset=utf-8",
+		"app.js":         "text/javascript; charset=utf-8",
+		"logo.svg":       "image/svg+xml",
+		"wallpaper.webp": "image/webp",
 	} {
 		mux.HandleFunc("GET /"+path, func(w http.ResponseWriter, _ *http.Request) {
 			data, _ := assets.ReadFile("ui/" + path)
@@ -154,6 +172,9 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/browse-destination", a.browseDestination)
 	mux.HandleFunc("POST /api/install-ffmpeg", a.installFFmpeg)
 	mux.HandleFunc("POST /api/reveal-last", a.revealLast)
+	mux.HandleFunc("POST /api/update/settings", a.setUpdateServer)
+	mux.HandleFunc("POST /api/update/check", a.checkUpdate)
+	mux.HandleFunc("POST /api/update/download", a.downloadUpdate)
 	mux.HandleFunc("POST /api/prepare", a.prepare)
 	mux.HandleFunc("POST /api/render", a.render)
 	mux.HandleFunc("POST /api/live", a.live)
@@ -187,6 +208,7 @@ func (a *app) status(w http.ResponseWriter, _ *http.Request) {
 		"phase": a.phase, "progress": a.progress, "error": a.lastError, "job": a.job,
 		"report": a.report, "mp3": a.codec.path != "", "platform": runtime.GOOS,
 		"destination": a.prefs.destination(), "last_archive": a.prefs.Archive, "ffmpeg_available": ffmpegSource().URL != "",
+		"update_server": a.prefs.UpdateServer, "suggested_update_server": suggestedUpdateServer,
 	})
 }
 
@@ -387,7 +409,7 @@ func (a *app) finish(w http.ResponseWriter, r *http.Request) {
 
 // Caller holds the app mutex.
 func (a *app) completeArchive(job *exportJob, report *manifest) {
-	a.prefs = preferences{Destination: job.Options.Destination, Archive: report.Archive}
+	a.prefs.Destination, a.prefs.Archive = job.Options.Destination, report.Archive
 	if err := savePreferences(a.configDir, a.prefs); err != nil {
 		report.Warnings = append(report.Warnings, "Не удалось запомнить папку сохранения.")
 	}
@@ -442,7 +464,7 @@ func showArchive(w http.ResponseWriter, path string) {
 func (a *app) reset(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.phase == "processing" || a.phase == "preparing" || a.phase == "reading" || a.phase == "installing" {
+	if a.busy() {
 		fail(w, errors.New("дождитесь завершения текущего действия"))
 		return
 	}
@@ -453,7 +475,7 @@ func (a *app) reset(w http.ResponseWriter, _ *http.Request) {
 func (a *app) exit(w http.ResponseWriter, _ *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.phase == "processing" || a.phase == "preparing" || a.phase == "reading" || a.phase == "installing" {
+	if a.busy() {
 		fail(w, errors.New("дождитесь завершения текущего действия"))
 		return
 	}
@@ -461,6 +483,22 @@ func (a *app) exit(w http.ResponseWriter, _ *http.Request) {
 	select {
 	case a.shutdown <- struct{}{}:
 	default:
+	}
+}
+
+func (a *app) canClose() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.busy()
+}
+
+// Caller holds the app mutex.
+func (a *app) busy() bool {
+	switch a.phase {
+	case "processing", "preparing", "reading", "installing":
+		return true
+	default:
+		return false
 	}
 }
 

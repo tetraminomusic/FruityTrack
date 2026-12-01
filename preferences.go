@@ -8,8 +8,9 @@ import (
 )
 
 type preferences struct {
-	Destination string `json:"last_destination"`
-	Archive     string `json:"last_archive"`
+	Destination  string `json:"last_destination"`
+	Archive      string `json:"last_archive"`
+	UpdateServer string `json:"update_server,omitempty"`
 }
 
 func appConfigDir() string {
