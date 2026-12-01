@@ -17,7 +17,7 @@
       <span data-step="capture"><b>2</b> Рендер</span>
       <span data-step="done"><b>3</b> Пакет</span>
     </nav>
-    <div class="top-actions"><span class="version">v{{.Version}}</span><button id="show-updates" class="quiet" type="button">Обновления</button><button id="exit" class="quiet" type="button">Выйти</button></div>
+    <div class="top-actions"><span class="version">v{{.Version}}</span><button id="setup-midi" type="button" class="quiet" hidden>Мост MIDI</button><button id="show-updates" class="quiet" type="button">Обновления</button><button id="exit" class="quiet" type="button">Выйти</button></div>
   </header>
 
   <main aria-label="Экспорт мультитрека">
@@ -79,10 +79,11 @@
           </div>
         </div>
         <div class="panel-footer">
-          <p>Для мультитрека выделите фрагмент в Playlist, включите Song и сохраните проект.</p>
+          <p>Сохраните проект и выделите такты в режиме Song.</p>
           <div class="button-group">
             <button id="inspect" type="submit" class="button secondary">Только плагины</button>
             <button id="prepare" type="submit" class="button primary">Подготовить мультитрек<span aria-hidden="true"> →</span></button>
+            <button id="automatic" type="submit" class="button primary" hidden>Пробный автоэкспорт</button>
           </div>
         </div>
       </form>
@@ -131,9 +132,10 @@
     </section>
 
     <section id="processing" class="panel" aria-live="polite" hidden>
-      <div class="progress-label"><span class="spinner" aria-hidden="true"></span><h2>Сборка пакета</h2></div>
+      <div class="progress-label"><span class="spinner" aria-hidden="true"></span><h2 id="processing-title">Сборка пакета</h2></div>
       <p id="processing-text">Проверяем каждый WAV и извлекаем сохранённые настройки плагинов.</p>
       <p id="progress" class="progress-detail"></p>
+      <button id="cancel-automatic" type="button" class="button secondary" hidden>Остановить автоэкспорт</button>
     </section>
 
     <section id="done" class="panel" hidden>

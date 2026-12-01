@@ -20,7 +20,7 @@ import (
 	"flmultitack/flp"
 )
 
-const version = "0.4.5"
+const version = "0.4.6"
 const workingDir = "work"
 const rawDir = "wav"
 const projectDir = "project"
@@ -52,6 +52,7 @@ type exportJob struct {
 	Window         studioWindow   `json:"-"`
 	Encoder        encoder        `json:"-"`
 	PluginPython   string         `json:"-"`
+	Automatic      bool           `json:"-"`
 }
 
 type stem struct {
@@ -287,6 +288,9 @@ func (job *exportJob) finish(ctx context.Context, progress func(string)) (*manif
 	report := job.newManifest()
 	report.Bones = "project/project-bones/"
 	report.RenderMode = "playlist_time_selection_split_mixer_tracks_user_confirmed"
+	if job.Automatic {
+		report.RenderMode = "playlist_time_selection_split_mixer_tracks_auto_verified"
+	}
 	report.Threshold, report.Format = job.Options.ThresholdDB, job.Options.Format
 	report.Stems = make([]stem, 0, len(inputs))
 	if _, err := os.Stat(filepath.Join(job.Root, projectDir, "live-plugins.json")); err == nil {

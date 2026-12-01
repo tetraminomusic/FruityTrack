@@ -24,23 +24,24 @@ import (
 	"flmultitack/flp"
 )
 
-//go:embed ui/* bridge/device_FL_Multitack.py
+//go:embed ui/* bridge/device_FL_Multitack.py automation/fl-export.ps1
 var assets embed.FS
 
 type app struct {
-	mu        sync.Mutex
-	token     string
-	origin    string
-	phase     string
-	progress  string
-	lastError string
-	job       *exportJob
-	report    *manifest
-	codec     encoder
-	configDir string
-	prefs     preferences
-	shutdown  chan struct{}
-	ctx       context.Context
+	mu         sync.Mutex
+	token      string
+	origin     string
+	phase      string
+	progress   string
+	lastError  string
+	job        *exportJob
+	report     *manifest
+	codec      encoder
+	configDir  string
+	prefs      preferences
+	shutdown   chan struct{}
+	ctx        context.Context
+	autoCancel context.CancelFunc
 }
 
 func main() {
@@ -176,6 +177,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /api/update/check", a.checkUpdate)
 	mux.HandleFunc("POST /api/update/download", a.downloadUpdate)
 	mux.HandleFunc("POST /api/prepare", a.prepare)
+	mux.HandleFunc("POST /api/auto/cancel", a.cancelAutomaticExport)
 	mux.HandleFunc("POST /api/render", a.render)
 	mux.HandleFunc("POST /api/live", a.live)
 	mux.HandleFunc("POST /api/finish", a.finish)
@@ -273,7 +275,12 @@ func (a *app) prepare(w http.ResponseWriter, r *http.Request) {
 	options.Project = strings.Trim(strings.TrimSpace(options.Project), `"`)
 	options.Destination = strings.Trim(strings.TrimSpace(options.Destination), `"`)
 	pluginsOnly := options.Mode == "plugins"
-	if !pluginsOnly && options.Mode != "" && options.Mode != "multitrack" {
+	automatic := options.Mode == "automatic"
+	if automatic && runtime.GOOS != "windows" {
+		fail(w, errors.New("пробный автоэкспорт доступен на Windows"))
+		return
+	}
+	if !pluginsOnly && !automatic && options.Mode != "" && options.Mode != "multitrack" {
 		fail(w, errors.New("неизвестный режим экспорта"))
 		return
 	}
@@ -291,8 +298,19 @@ func (a *app) prepare(w http.ResponseWriter, r *http.Request) {
 			fail(w, errors.New("обновите список и выберите открытое окно FL Studio"))
 			return
 		}
-		if options.Project == "" {
-			options.Project = resolveStudioProject(r.Context(), target, readProjectHistory(r.Context())).Project
+		if options.Project == "" || automatic {
+			resolved := resolveStudioProject(r.Context(), target, readProjectHistory(r.Context())).Project
+			if options.Project == "" {
+				options.Project = resolved
+			}
+			if automatic {
+				selected, selectedErr := os.Stat(options.Project)
+				known, knownErr := os.Stat(resolved)
+				if selectedErr != nil || knownErr != nil || !os.SameFile(selected, known) {
+					fail(w, errors.New("для автоэкспорта FruityTrack должна однозначно определить путь открытого FLP"))
+					return
+				}
+			}
 		}
 		if !windowMatchesProject(target, options.Project) {
 			fail(w, errors.New("имя выбранного FLP отличается от проекта в заголовке окна FL Studio"))
@@ -309,6 +327,10 @@ func (a *app) prepare(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	go func() {
 		job, err := prepareExport(options, target, a.codec)
+		if err == nil && automatic {
+			a.exportAutomatically(job)
+			return
+		}
 		var report *manifest
 		if err == nil && pluginsOnly {
 			a.mu.Lock()
@@ -495,7 +517,7 @@ func (a *app) canClose() bool {
 // Caller holds the app mutex.
 func (a *app) busy() bool {
 	switch a.phase {
-	case "processing", "preparing", "reading", "installing":
+	case "processing", "preparing", "reading", "installing", "automating":
 		return true
 	default:
 		return false

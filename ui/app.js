@@ -52,7 +52,7 @@ function action(button, handler) {
 function updateStatus(next) {
   const oldPhase = state?.phase;
   state = next;
-  const panel = {preparing: "setup", reading: "capture", installing: "setup"}[state.phase] || state.phase;
+  const panel = {preparing: "setup", reading: "capture", installing: "setup", automating: "processing"}[state.phase] || state.phase;
   for (const id of ["setup", "capture", "processing", "done"]) {
     $(id).hidden = id !== panel;
   }
@@ -71,12 +71,19 @@ function updateStatus(next) {
   $("reveal-last").title = state.last_archive || "";
   for (const option of $("format").options) option.disabled = !state.mp3 && option.value !== "wav";
   if (!state.mp3) $("format").value = "wav";
-  const working = ["preparing", "reading", "processing", "installing"].includes(state.phase);
+  const autoExport = state.phase === "automating";
+  const working = autoExport || ["preparing", "reading", "processing", "installing"].includes(state.phase);
   const mac = state.platform === "darwin";
-  const studioSupported = mac || state.platform === "windows";
+  const windows = state.platform === "windows";
+  const studioSupported = mac || windows;
   $("prepare").disabled = working || !studioSupported || !$("window").value;
+  $("automatic").hidden = !windows;
+  $("automatic").disabled = $("prepare").disabled;
+  $("setup-midi").hidden = !windows;
+  $("prepare").classList.toggle("primary", !windows);
+  $("prepare").classList.toggle("secondary", windows);
   $("inspect").disabled = working;
-  $("prepare").textContent = state.phase === "preparing" && !pluginsOnly ? "Читаю проект…" : "Подготовить мультитрек →";
+  $("prepare").textContent = windows ? "Вручную" : "Подготовить мультитрек →";
   $("inspect").textContent = state.phase === "preparing" && pluginsOnly ? "Читаю проект…" : "Только плагины";
   $("refresh").disabled = !studioSupported || working;
   $("browse").disabled = !studioSupported || working;
@@ -86,7 +93,12 @@ function updateStatus(next) {
     $("render").textContent = "Перейти в FL Studio";
     $("wav-instructions").textContent = "Перейдите в FL Studio, нажмите ⌘R и вставьте путь ниже в поле имени файла.";
   }
-  $("processing-text").textContent = pluginsOnly
+  $("processing-title").textContent = autoExport ? "Автоэкспорт FL Studio" : "Сборка пакета";
+  $("cancel-automatic").hidden = !autoExport;
+  $("cancel-automatic").disabled = autoExport && state.progress === "Останавливаю автоэкспорт…";
+  $("processing-text").textContent = autoExport
+    ? "Оставьте FL Studio на переднем плане до завершения экспорта."
+    : pluginsOnly
     ? "Извлекаем настройки из сохранённого FLP."
     : "Проверяем каждый WAV и извлекаем сохранённые настройки плагинов.";
   $("exit").disabled = working;
@@ -195,6 +207,7 @@ function updateWindows(windows) {
     : "Откройте проект в FL Studio или выберите FLP для разбора.";
   fillProjectFromWindow(false);
   $("prepare").disabled = !windows.length || state.phase !== "setup";
+  $("automatic").disabled = $("prepare").disabled;
 }
 
 function fillProjectFromWindow(changed) {
@@ -236,8 +249,9 @@ $("export-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   pluginsOnly = event.submitter?.id === "inspect";
   const payload = Object.fromEntries(new FormData(event.currentTarget).entries());
-  payload.mode = pluginsOnly ? "plugins" : "multitrack";
+  payload.mode = pluginsOnly ? "plugins" : event.submitter?.id === "automatic" ? "automatic" : "multitrack";
   $("prepare").disabled = true;
+  $("automatic").disabled = true;
   $("inspect").disabled = true;
   showError("");
   try {
@@ -245,6 +259,7 @@ $("export-form").addEventListener("submit", async (event) => {
     await refreshStatus();
   } catch (error) {
     $("prepare").disabled = !$("window").value;
+    $("automatic").disabled = $("prepare").disabled;
     $("inspect").disabled = false;
     showError(error.message);
   }
@@ -302,6 +317,10 @@ action("live", async () => {
 });
 action("finish", async () => {
   await request("finish", {confirmed: $("confirmed").checked});
+  await refreshStatus();
+});
+action("cancel-automatic", async () => {
+  await request("auto/cancel", {});
   await refreshStatus();
 });
 for (const id of ["reveal", "reveal-done"]) action(id, () => request("reveal", {}));
@@ -385,6 +404,7 @@ $("download-update").addEventListener("click", () => updateAction(async () => {
 
 $("show-updates").addEventListener("click", () => $("updates-dialog").showModal());
 $("show-midi").addEventListener("click", () => $("midi-dialog").showModal());
+$("setup-midi").addEventListener("click", () => $("midi-dialog").showModal());
 $("show-error").addEventListener("click", () => showMessage("Ошибка", $("error-message").textContent));
 $("show-update-notes").addEventListener("click", () => showMessage("Описание версии", $("update-notes").textContent));
 $("previous-result-page").addEventListener("click", () => showResultPage(resultPage - 1));
