@@ -48,10 +48,8 @@ input::placeholder { color: var(--quiet); }
 .field-row :is(input, select) { flex: 1; }
 #export-form { display: flex; flex: 1; flex-direction: column; gap: 12px; }
 #export-form > .panel-footer { margin-top: auto; padding-top: clamp(9px, 2vh, 16px); }
-.project-fields { display: grid; grid-template-columns: 152px minmax(0, 1fr); column-gap: 12px; row-gap: clamp(6px, calc(10vh - 52px), 18px); }
-.project-fields > label { align-self: center; margin: 0; }
-.project-fields > :is(.hint, #project-candidates) { grid-column: 2; margin: 0; }
-.project-fields > :is(.two, .setup-links) { grid-column: 1 / -1; }
+.project-fields { display: flex; flex: 1; flex-direction: column; justify-content: space-between; gap: clamp(6px, 1.25vh, 12px); }
+.project-fields label { margin: 0 0 4px; }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; border-radius: 8px; padding: 4px 11px; font-weight: 650; color: inherit; white-space: nowrap; border: 1px solid transparent; }
 .secondary { background: var(--surface-hover); border-color: var(--edge-strong); }
 .secondary:not(:disabled):hover { background: rgba(60, 64, 75, .7); }
@@ -104,4 +102,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .64); }
 #update-status { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 #download-update { margin-top: 7px; }
 #project-candidates { margin-top: 4px; }
+@media (max-height: 600px) {
+  #export-form { gap: 8px; }
+  #setup :is(input, select, .button) { min-height: 30px; }
+  #setup #project-candidates { min-height: 26px; }
+  .project-fields label { line-height: 1.2; margin-bottom: 3px; }
+}
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }

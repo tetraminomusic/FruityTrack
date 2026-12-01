@@ -27,26 +27,31 @@
       <h2>Проект FL Studio</h2>
       <form id="export-form">
         <div class="project-fields">
-          <label for="window">Окно FL Studio</label>
-          <div class="field-row">
-            <select id="window" name="window"></select>
-            <button id="refresh" type="button" class="button secondary">Обновить</button>
-          </div>
-          <p class="hint" id="windows-hint">Откройте нужный проект в FL Studio.</p>
-
-          <label for="project">Файл проекта</label>
-          <div class="field-row">
-            <input id="project" name="project" placeholder="Полный путь к .flp" spellcheck="false" required>
-            <button id="browse" type="button" class="button secondary">Выбрать</button>
+          <div>
+            <label for="window">Окно FL Studio</label>
+            <div class="field-row">
+              <select id="window" name="window"></select>
+              <button id="refresh" type="button" class="button secondary">Обновить</button>
+            </div>
+            <p class="hint" id="windows-hint">Откройте нужный проект в FL Studio.</p>
           </div>
 
-          <p class="hint" id="project-hint" hidden></p>
-          <select id="project-candidates" aria-label="Недавние проекты FL Studio" hidden></select>
+          <div>
+            <label for="project">Файл проекта</label>
+            <div class="field-row">
+              <input id="project" name="project" placeholder="Полный путь к .flp" spellcheck="false" required>
+              <button id="browse" type="button" class="button secondary">Выбрать</button>
+            </div>
+            <p class="hint" id="project-hint" hidden></p>
+            <select id="project-candidates" aria-label="Недавние проекты FL Studio" hidden></select>
+          </div>
 
-          <label for="destination">Папка для ZIP</label>
-          <div class="field-row">
-            <input id="destination" name="destination" spellcheck="false" required>
-            <button id="browse-destination" type="button" class="button secondary">Выбрать папку</button>
+          <div>
+            <label for="destination">Папка для ZIP</label>
+            <div class="field-row">
+              <input id="destination" name="destination" spellcheck="false" required>
+              <button id="browse-destination" type="button" class="button secondary">Выбрать папку</button>
+            </div>
           </div>
 
           <div class="two">
