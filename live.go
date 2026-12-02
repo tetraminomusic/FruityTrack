@@ -14,6 +14,7 @@ import (
 
 const requestMIDI = "\xf0\x7dFLMQ"
 const answerMIDI = "\xf0\x7dFLMA"
+const creditMIDI = "\xf0\x7dFLMC"
 
 type liveSession struct {
 	Schema       int    `json:"schema_version"`

@@ -14,11 +14,13 @@ import transport
 HEADER = b"\xf0\x7dFLM"
 REQUEST = HEADER + b"Q"
 ANSWER = HEADER + b"A"
+CREDIT = HEADER + b"C"
 HEX = b"0123456789abcdef"
 _active = None
 _pending = b""
 _nonce = b""
 _sequence = 0
+_limit = 0
 
 
 def _optional(call, *args):
@@ -31,6 +33,10 @@ def _optional(call, *args):
         return value
     except Exception:
         return None
+
+
+def _read(module, name, *args):
+    return _optional(getattr(module, name, None), *args)
 
 
 def _json_string(value):
@@ -85,19 +91,23 @@ def _plugin(where, index, slot=-1):
             return
         args = (index, slot, True) if slot < 0 else (index, slot)
         name_args = (index, slot, 0, True) if slot < 0 else (index, slot)
-        preset = _optional(plugins.getName, index, slot, midi.FPN_Preset, midi.GPN_GetCurrentPreset, slot < 0)
-        count = _optional(plugins.getParamCount, *args)
+        preset = _read(plugins, "getName", index, slot, midi.FPN_Preset, midi.GPN_GetCurrentPreset, slot < 0)
+        count = _read(plugins, "getParamCount", *args)
         loc = {"where": where, "index": index, "slot_index": slot}
-        yield dict(loc, type="plugin", name=_optional(plugins.getPluginName, *name_args),
-                   preset=preset or None, parameter_count=count, slot_mix=_optional(mixer.getPluginMixLevel, index, slot) if slot >= 0 and hasattr(mixer, "getPluginMixLevel") else None)
+        yield dict(loc, type="plugin", name=_read(plugins, "getPluginName", *name_args),
+                   display_name=_read(plugins, "getPluginName", index, slot, 1, slot < 0),
+                   preset=preset or None, parameter_count=count,
+                   slot_mix=_read(mixer, "getPluginMixLevel", index, slot) if slot >= 0 else None)
         if count is not None and count > 16384:
             yield dict(loc, type="notice", text="Plugin parameter count exceeds the snapshot limit.")
         for number in range(min(count or 0, 16384)):
-            name = _optional(plugins.getParamName, number, *args)
-            value = _optional(plugins.getParamValue, number, *args)
-            display = _optional(plugins.getParamValueString, number, *args)
-            if name or display or value is not None:
+            name = _read(plugins, "getParamName", number, *args)
+            value = _read(plugins, "getParamValue", number, *args)
+            display = _read(plugins, "getParamValueString", number, *args)
+            if name or (value is not None and value != 0):
                 yield dict(loc, type="parameter", id=number, name=name, normalized=value, display=display)
+            elif number % 128 == 127:
+                yield dict(loc, type="notice", parameter_scanned=number + 1)
             else:
                 yield None
     except Exception as exc:
@@ -111,10 +121,12 @@ def _snapshot():
     if initial["changed_flag"] != 0:
         raise RuntimeError("Save the current FL Studio project before taking the snapshot.")
     api_version = general.getVersion()
-    yield dict(initial, type="session", schema_version=1, midi_api=api_version,
-               project_title=_optional(getattr(general, "getProjectTitle", None)))
     # Before API 33, channel metadata uses the currently visible channel group.
     global_channels = api_version >= 33
+    yield dict(initial, type="session", schema_version=1, midi_api=api_version,
+               project_title=_read(general, "getProjectTitle"),
+               channel_metadata_scope="all" if global_channels else "current_group",
+               midi_port=device.getPortNumber())
     index_mode = (True,) if global_channels else ()
     for index in range(channels.channelCount(global_channels)):
         global_index = index if global_channels else channels.getChannelIndex(index)
@@ -126,9 +138,14 @@ def _snapshot():
             "volume_db": _optional(channels.getChannelVolume, index, 1, *index_mode),
             "pan": _optional(channels.getChannelPan, index, *index_mode),
             "muted": _optional(channels.isChannelMuted, index, *index_mode),
+            "color": _read(channels, "getChannelColor", index, *index_mode),
+            "channel_type": _read(channels, "getChannelType", index, *index_mode),
         }
-        yield from _plugin("channel", global_index)
-    count = mixer.getTrackCount() + 1 if hasattr(mixer, "getTrackCount") else mixer.trackCount() - 1
+    # Plugin APIs have supported global indices since API 26, independently of
+    # the channel metadata APIs. Query all generators even in a filtered group.
+    for index in range(channels.channelCount(True)):
+        yield from _plugin("channel", index)
+    count = mixer.trackCount()
     for index in range(count):
         yield {
             "type": "insert",
@@ -139,10 +156,14 @@ def _snapshot():
             "stereo_separation": _optional(mixer.getTrackStereoSep, index),
             "effects_enabled": _optional(mixer.isTrackSlotsEnabled, index),
             "muted": _optional(mixer.isTrackMuted, index),
+            "enabled": _read(mixer, "isTrackEnabled", index),
+            "solo": _read(mixer, "isTrackSolo", index),
+            "color": _read(mixer, "getTrackColor", index),
+            "utility_track": index == count - 1,
         }
         for slot in range(10):
             yield from _plugin("mixer", index, slot)
-        for dest in range(count) if index != 0 else ():
+        for dest in range(count - 1) if 0 < index < count - 1 else ():
             if dest != index and _optional(mixer.getRouteSendActive, index, dest):
                 level = _optional(mixer.getRouteToLevel, index, dest) if hasattr(mixer, "getRouteToLevel") else None
                 yield {"type": "send", "source": index, "destination": dest, "level": level}
@@ -154,20 +175,34 @@ def _snapshot():
 
 
 def OnSysEx(event):
-    global _active, _pending, _nonce, _sequence
+    global _active, _pending, _nonce, _sequence, _limit
     message = event.sysex
+    if message.startswith(CREDIT + _nonce) and len(message) == len(CREDIT) + len(_nonce) + 7 and message[-1] == 0xF7 and _nonce:
+        event.handled = True
+        grant = message[-7:-1]
+        if all(byte in HEX for byte in grant):
+            _limit = max(_limit, int(grant, 16))
+        return
     if not message.startswith(REQUEST) or len(message) != len(REQUEST) + 13 or message[-1] != 0xF7:
         return
     nonce = message[len(REQUEST):-1]
     if any(byte not in HEX for byte in nonce):
         return
     event.handled = True
-    _nonce, _sequence, _pending = nonce, 0, b""
+    if not device.isAssigned():
+        print("FruityTrack: no output linked to MIDI port %s." % device.getPortNumber())
+        return
+    _nonce, _sequence, _pending, _limit = nonce, 0, b"", 64
     _active = _snapshot()
 
 
 def OnInit():
-    print("FruityTrack MIDI bridge ready (compatible with API 30).")
+    print("FruityTrack MIDI bridge ready (API %s, port %s)." % (general.getVersion(), device.getPortNumber()))
+
+
+def OnDeInit():
+    global _active, _pending, _limit
+    _active, _pending, _limit = None, b"", 0
 
 
 def OnIdle():
@@ -175,7 +210,7 @@ def OnIdle():
     if _active is None and not _pending:
         return
     # Short bursts keep host parameter queries off the audio callback.
-    for _ in range(12):
+    for _ in range(min(12, max(0, _limit - _sequence))):
         if not _pending:
             if _active is None:
                 return

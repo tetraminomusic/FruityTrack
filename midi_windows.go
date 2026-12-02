@@ -99,8 +99,8 @@ func (b *midiBlock) call(proc string, port uintptr) error {
 	return err
 }
 
-func sendMIDISnapshotRequest(port uintptr, nonce string) error {
-	data := requestMIDI + nonce + "\xf7"
+func sendMIDIControl(port uintptr, prefix, nonce string) error {
+	data := prefix + nonce + "\xf7"
 	block := newMIDIBuffer(len(data))
 	defer block.save.Unpin()
 	copy(block.payload, data)
@@ -171,12 +171,14 @@ func receiveLive(ctx context.Context) (*midiReply, error) {
 	if err := mm("midiInStart", *in); err != nil {
 		return nil, err
 	}
-	if err := sendMIDISnapshotRequest(*out, reply.nonce); err != nil {
+	if err := sendMIDIControl(*out, requestMIDI, reply.nonce); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	last := time.Now()
+	lastGrant := time.Now()
+	grant := uint64(64)
 	ticker := time.NewTicker(6 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -200,13 +202,26 @@ func receiveLive(ctx context.Context) (*midiReply, error) {
 				return nil, err
 			}
 		}
+		for reply.sequence >= grant {
+			grant += 64
+			if err := sendMIDIControl(*out, creditMIDI, reply.nonce+fmt.Sprintf("%06x", grant)); err != nil {
+				return nil, err
+			}
+			lastGrant = time.Now()
+		}
 		if reply.done {
 			return reply, nil
 		}
 		if reply.sequence > previous {
 			last = time.Now()
 		}
-		if time.Since(last) > 12*time.Second {
+		if reply.sequence > 0 && time.Since(last) > 2*time.Second && time.Since(lastGrant) > 2*time.Second {
+			if err := sendMIDIControl(*out, creditMIDI, reply.nonce+fmt.Sprintf("%06x", grant)); err != nil {
+				return nil, err
+			}
+			lastGrant = time.Now()
+		}
+		if time.Since(last) > 60*time.Second {
 			return nil, errors.New("FL Studio не ответила или потерялся MIDI-пакет. Проверьте настройки моста")
 		}
 	}
