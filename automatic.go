@@ -33,7 +33,7 @@ func (a *app) exportAutomatically(job *exportJob) {
 
 	capture := *job
 	var report *manifest
-	selection, err := saveLive(ctx, &capture)
+	selection, err := saveSelection(ctx, &capture)
 	if err == nil {
 		capture.LiveSelection = selection
 		err = automateStudioExport(ctx, &capture, a.setProgress)

@@ -13,6 +13,7 @@ import transport
 
 HEADER = b"\xf0\x7dFLM"
 REQUEST = HEADER + b"Q"
+REQUEST_SELECTION = HEADER + b"S"
 ANSWER = HEADER + b"A"
 CREDIT = HEADER + b"C"
 HEX = b"0123456789abcdef"
@@ -174,6 +175,19 @@ def _snapshot():
     yield {"type": "complete"}
 
 
+def _selection_snapshot():
+    initial = _state()
+    if transport.isPlaying() or transport.isRecording():
+        raise RuntimeError("Stop playback and recording before taking the snapshot.")
+    if initial["changed_flag"] != 0:
+        raise RuntimeError("Save the current FL Studio project before taking the snapshot.")
+    yield dict(initial, type="session", schema_version=1, midi_api=general.getVersion(),
+               project_title=_read(general, "getProjectTitle"), midi_port=device.getPortNumber())
+    if initial != _state() or transport.isPlaying() or transport.isRecording():
+        raise RuntimeError("The project or its selection changed during the snapshot.")
+    yield {"type": "complete"}
+
+
 def OnSysEx(event):
     global _active, _pending, _nonce, _sequence, _limit
     message = event.sysex
@@ -183,9 +197,10 @@ def OnSysEx(event):
         if all(byte in HEX for byte in grant):
             _limit = max(_limit, int(grant, 16))
         return
-    if not message.startswith(REQUEST) or len(message) != len(REQUEST) + 13 or message[-1] != 0xF7:
+    request = message[:len(REQUEST)]
+    if request not in (REQUEST, REQUEST_SELECTION) or len(message) != len(request) + 13 or message[-1] != 0xF7:
         return
-    nonce = message[len(REQUEST):-1]
+    nonce = message[len(request):-1]
     if any(byte not in HEX for byte in nonce):
         return
     event.handled = True
@@ -193,7 +208,7 @@ def OnSysEx(event):
         print("FruityTrack: no output linked to MIDI port %s." % device.getPortNumber())
         return
     _nonce, _sequence, _pending, _limit = nonce, 0, b"", 64
-    _active = _snapshot()
+    _active = _snapshot() if request == REQUEST else _selection_snapshot()
 
 
 def OnInit():

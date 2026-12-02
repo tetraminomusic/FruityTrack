@@ -280,6 +280,22 @@ def pro_q(data):
     return {'format':'FabFilter FFBS','version':version,'bands':bands,'values_by_index':vals}
 
 
+def fabfilter_ffbs(data):
+    # Other FabFilter plugins store an ordered float bank as well. Without the
+    # plugin's parameter map these are values by position, not named knobs.
+    if not data.startswith(b'FFBS') or len(data)<12:
+        return None
+    version,count = struct.unpack_from('<II',data,4)
+    if version != 1 or count == 0 or count > 32768 or 12+count*4 > len(data):
+        return None
+    values = numbers(data,12,count)
+    if values is None:
+        return None
+    return {'format':'FabFilter FFBS ordered values','version':version,
+            'value_count':count,'values_by_index':values,
+            'unmapped_trailing_bytes':data[12+count*4:].hex()}
+
+
 def fabfilter_other(b):
     if not b.startswith(b'FabF') or len(b)<20:
         return None
@@ -352,6 +368,10 @@ def plugin(name, wrapper_state, component, controller):
             return decoded
     if name in ('FabFilter Pro-MB','FabFilter Pro-L 2'):
         return fabfilter_other(component)
+    if name.startswith('FabFilter '):
+        decoded = fabfilter_ffbs(component)
+        if decoded:
+            return decoded
     if component.startswith(b'22 serialization::archive '):
         return arturia(component)
     if name=='RC-20 Retro Color':

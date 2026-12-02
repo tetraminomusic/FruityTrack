@@ -13,6 +13,7 @@ import (
 )
 
 const requestMIDI = "\xf0\x7dFLMQ"
+const requestSelectionMIDI = "\xf0\x7dFLMS"
 const answerMIDI = "\xf0\x7dFLMA"
 const creditMIDI = "\xf0\x7dFLMC"
 
@@ -112,25 +113,10 @@ func (r *midiReply) record(raw []byte) error {
 }
 
 func saveLive(ctx context.Context, job *exportJob) (*flp.Selection, error) {
-	if err := job.verifySource(); err != nil {
-		return nil, err
-	}
-	windows := studioWindows()
-	if len(windows) != 1 || windows[0] != job.Window {
-		return nil, errors.New("для MIDI-снимка оставьте открытым только выбранный проект FL Studio")
-	}
-	reply, err := receiveLive(ctx)
+	reply, selection, err := readLive(ctx, job, receiveLive)
 	if err != nil {
 		return nil, err
 	}
-	session := reply.session
-	if session == nil || !session.SongMode || session.Start < 0 || session.End <= session.Start || session.End >= 1<<31 {
-		return nil, errors.New("включите Song и выделите диапазон на линейке Playlist")
-	}
-	if session.PPQ != job.PPQ {
-		return nil, errors.New("PPQ открытого проекта отличается от копии FLP. Подготовьте новый пакет")
-	}
-	selection := &flp.Selection{Start: uint32(session.Start), End: uint32(session.End)}
 	if err := writeJSON(filepath.Join(job.Root, projectDir, "live-plugins.json"), struct {
 		Schema  int               `json:"schema_version"`
 		Records []json.RawMessage `json:"records"`
@@ -138,4 +124,32 @@ func saveLive(ctx context.Context, job *exportJob) (*flp.Selection, error) {
 		return nil, err
 	}
 	return selection, nil
+}
+
+func saveSelection(ctx context.Context, job *exportJob) (*flp.Selection, error) {
+	_, selection, err := readLive(ctx, job, receiveSelection)
+	return selection, err
+}
+
+func readLive(ctx context.Context, job *exportJob, receive func(context.Context) (*midiReply, error)) (*midiReply, *flp.Selection, error) {
+	if err := job.verifySource(); err != nil {
+		return nil, nil, err
+	}
+	windows := studioWindows()
+	if len(windows) != 1 || windows[0] != job.Window {
+		return nil, nil, errors.New("для MIDI-снимка оставьте открытым только выбранный проект FL Studio")
+	}
+	reply, err := receive(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	session := reply.session
+	if session == nil || !session.SongMode || session.Start < 0 || session.End <= session.Start || session.End >= 1<<31 {
+		return nil, nil, errors.New("включите Song и выделите диапазон на линейке Playlist")
+	}
+	if session.PPQ != job.PPQ {
+		return nil, nil, errors.New("PPQ открытого проекта отличается от копии FLP. Подготовьте новый пакет")
+	}
+	selection := &flp.Selection{Start: uint32(session.Start), End: uint32(session.End)}
+	return reply, selection, nil
 }

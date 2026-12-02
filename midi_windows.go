@@ -123,6 +123,14 @@ func sendMIDIControl(port uintptr, prefix, nonce string) error {
 }
 
 func receiveLive(ctx context.Context) (*midiReply, error) {
+	return receiveMIDI(ctx, requestMIDI)
+}
+
+func receiveSelection(ctx context.Context) (*midiReply, error) {
+	return receiveMIDI(ctx, requestSelectionMIDI)
+}
+
+func receiveMIDI(ctx context.Context, request string) (*midiReply, error) {
 	var random [6]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, err
@@ -171,7 +179,7 @@ func receiveLive(ctx context.Context) (*midiReply, error) {
 	if err := mm("midiInStart", *in); err != nil {
 		return nil, err
 	}
-	if err := sendMIDIControl(*out, requestMIDI, reply.nonce); err != nil {
+	if err := sendMIDIControl(*out, request, reply.nonce); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)

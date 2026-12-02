@@ -49,7 +49,7 @@ func automateStudioExport(ctx context.Context, job *exportJob, progress func(str
 	timeout := time.AfterFunc(28*time.Second, func() { stop(errors.New("FL Studio не ответила на текущем шаге")) })
 	defer timeout.Stop()
 	const loadScript = "& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))))"
-	cmd := exec.CommandContext(stepCtx, powershell, "-NoProfile", "-NonInteractive", "-Command", loadScript)
+	cmd := exec.CommandContext(stepCtx, powershell, "-NoProfile", "-NonInteractive", "-Sta", "-Command", loadScript)
 	cmd.Env = append(os.Environ(),
 		"FRUITYTRACK_AUTO_WINDOW="+job.Window.ID,
 		"FRUITYTRACK_AUTO_PID="+strconv.FormatUint(uint64(job.Window.PID), 10),

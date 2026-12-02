@@ -59,7 +59,7 @@ def preset_index(path):
 def classify(sett):
     if sett is None or sett['format'] in ('FL native fields by offset','opaque vendor data'):
         return 'raw'
-    if sett['format'] in ('FabFilter FabF','Fresh Air preset reference + raw values','Roland address/value state','Roland parameter bank'):
+    if sett['format'] in ('FabFilter FabF','FabFilter FFBS ordered values','Fresh Air preset reference + raw values','Roland address/value state','Roland parameter bank'):
         return 'partial'
     return 'structured'
 
@@ -181,9 +181,11 @@ def export(project,bones_path,inventory,output,reference_bones=False):
         else:
             settings=native(p.get('name',''),data)
         if p.get('parameters'):
-            settings={'format':'FL Multitack named parameters',
-                      'preset_name':p.get('preset'),'parameters':p['parameters'],
-                      'parameter_count':len(p['parameters'])}
+            record['named_parameters_from_flp']=p['parameters']
+            if settings is None:
+                settings={'format':'FL Multitack named parameters',
+                          'preset_name':p.get('preset'),'parameters':p['parameters'],
+                          'parameter_count':len(p['parameters'])}
         record['settings_status']=classify(settings)
         record['settings']=settings
         return record
@@ -238,6 +240,8 @@ def export(project,bones_path,inventory,output,reference_bones=False):
             row['used_eq_bands']=len(setting['bands'])
         if 'parameter_count' in setting:
             row['saved_named_parameter_count']=setting['parameter_count']
+        if 'named_parameters_from_flp' in p:
+            row['named_parameters_from_flp_count']=len(p['named_parameters_from_flp'])
         entries.append(row)
     src={'flp':project.name,'fl_version':inventory['fl_version'],'sha256':project_sha256}
     common={'schema_version':1,'source':src,'project_bones_root':bones_root,

@@ -4,7 +4,7 @@ $script:stage = 'dialog'
 $script:scope = $null
 
 try {
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
     Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -44,7 +44,7 @@ public static class FruityTrackWindows {
         if ($null -eq $window) { return }
         $elements = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
         foreach ($element in $elements) {
-            if ($element.Current.ProcessId -eq $expectedPid -and !$element.Current.IsOffscreen) { $element }
+            if ($element.Current.ProcessId -eq $expectedPid) { $element }
         }
     }
 
@@ -65,7 +65,12 @@ public static class FruityTrackWindows {
 
     function Invoke-Control($window, $element) {
         Require-Focus $window
-        $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $pattern = $null
+        if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+            $pattern.Invoke()
+            return
+        }
+        throw "The control $(Title $element) cannot be invoked."
     }
 
     function Wait-Window([int]$seconds, [scriptblock]$condition) {
@@ -83,17 +88,39 @@ public static class FruityTrackWindows {
 
     function Set-Destination($dialog, [string]$destination, [bool]$folder) {
         $inputs = @(Controls $dialog | Where-Object {
-            $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
-            ($_.Current.AutomationId -eq '1001' -or ($folder -and (Title $_) -match '^(Folder( name)?|Папка|Имя папки):?$'))
+            $_.Current.AutomationId -eq $(if ($folder) { '1152' } else { 'FileNameControlHost' })
         })
-        if ($inputs.Count -ne 1) { throw 'Could not identify the native file or folder name field.' }
-        $pattern = $inputs[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        $labels = if ($folder) { '^(Select Folder|OK|Выбрать папку|ОК)$' } else { '^(Save|Сохранить)$' }
-        $button = Find-Control $dialog 'Button' $labels
+        if ($inputs.Count -ne 1) {
+            Controls $dialog | Where-Object { $_.Current.AutomationId -in '1001','1152','FileNameControlHost' } | ForEach-Object {
+                [Console]::WriteLine(('candidate: {0} [{1}] id={2} hwnd={3} focusable={4}' -f (Title $_), $_.Current.ControlType.ProgrammaticName, $_.Current.AutomationId, $_.Current.NativeWindowHandle, $_.Current.IsKeyboardFocusable))
+            }
+            throw "Could not identify the native file or folder name field (found $($inputs.Count))."
+        }
         Require-Focus $dialog
-        $pattern.SetValue($destination)
-        if ($pattern.Current.Value.TrimEnd('\') -ne $destination.TrimEnd('\')) { throw 'The file dialog did not accept the requested path.' }
-        Invoke-Control $dialog $button
+        $inputs[0].SetFocus()
+        $previousClipboard = [System.Windows.Forms.Clipboard]::GetDataObject()
+        try {
+            [System.Windows.Forms.Clipboard]::SetText($destination)
+            [System.Windows.Forms.SendKeys]::SendWait('^a')
+            [System.Windows.Forms.SendKeys]::SendWait('^v')
+            Require-Focus $dialog
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        } finally {
+            if ($null -ne $previousClipboard) {
+                [System.Windows.Forms.Clipboard]::SetDataObject($previousClipboard, $true)
+            }
+        }
+        if ($folder) {
+            $selected = Wait-Window 10 { param($w)
+                $w.Current.NativeWindowHandle -eq $dialog.Current.NativeWindowHandle -and
+                @(Controls $w | Where-Object {
+                    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+                    (Title $_) -match '^(Select Folder|Выбор папки|Выбрать папку)$'
+                }).Count -eq 1
+            }
+            $confirm = Find-Control $selected 'Button' '^(Select Folder|Выбор папки|Выбрать папку)$'
+            Invoke-Control $selected $confirm
+        }
     }
 
     function Set-Check($dialog, [string]$name, [bool]$enabled) {
@@ -183,7 +210,7 @@ public static class FruityTrackWindows {
     Choose-Menu '^Project Bones$' $false
 
     Stage 'bones-folder'
-    $folder = Wait-Window 12 { param($w) $w.Current.ClassName -eq '#32770' -and (Title $w) -match '^(Select Folder|Browse For Folder|Project Bones|Выбор папки|Обзор папок|Выбрать папку)$' }
+    $folder = Wait-Window 12 { param($w) $w.Current.ClassName -eq '#32770' -and (Title $w) -match '^(Select Folder|Browse For Folder|Project Bones|Export project bones|Выбор папки|Обзор папок|Выбрать папку)$' }
     Set-Destination $folder $bones $true
 
     Stage 'bones-write'
@@ -199,7 +226,7 @@ public static class FruityTrackWindows {
         try {
             [Console]::WriteLine(('window: {0} [{1}]' -f (Title $script:scope), $script:scope.Current.ClassName))
             Controls $script:scope | Where-Object { $_.Current.Name } | Select-Object -First 40 | ForEach-Object {
-                [Console]::WriteLine(('control: {0} [{1}]' -f (Title $_), $_.Current.ControlType.ProgrammaticName))
+                [Console]::WriteLine(('control: {0} [{1}] id={2} offscreen={3}' -f (Title $_), $_.Current.ControlType.ProgrammaticName, $_.Current.AutomationId, $_.Current.IsOffscreen))
             }
         } catch { }
     }

@@ -106,4 +106,6 @@ func receiveLive(context.Context) (*midiReply, error) {
 	return nil, errors.New("MIDI-мост для открытого проекта доступен в версии для Windows")
 }
 
+func receiveSelection(ctx context.Context) (*midiReply, error) { return receiveLive(ctx) }
+
 func openWave(path string) (*os.File, error) { return os.Open(path) }
