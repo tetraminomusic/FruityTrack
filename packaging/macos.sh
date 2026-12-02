@@ -25,7 +25,7 @@ done
 min_os="$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$app/Contents/Info.plist")"
 CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" MACOSX_DEPLOYMENT_TARGET="$min_os" \
   go build -trimpath -ldflags '-s -w' -o "$app/Contents/MacOS/FruityTrack" .
-lipo -verify_arch "$mach_arch" "$app/Contents/MacOS/FruityTrack"
+lipo "$app/Contents/MacOS/FruityTrack" -verify_arch "$mach_arch"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ditto -c -k --norsrc --keepParent "$app" "$work/FruityTrack.zip"

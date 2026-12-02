@@ -29,15 +29,16 @@ try {
     Copy-Item LICENSE, README.md, bridge/device_FL_Multitack.py -Destination $stage
     $licenseDir = Join-Path $stage 'licenses'
     New-Item -ItemType Directory -Path $licenseDir | Out-Null
-    $modules = @{
-        'github.com/jchv/go-webview2'  = 'go-webview2.txt'
-        'github.com/jchv/go-winloader' = 'go-winloader.txt'
-        'golang.org/x/sys'             = 'x-sys.txt'
-    }
-    foreach ($module in $modules.Keys) {
-        $moduleDir = go list -m -f '{{.Dir}}' $module
-        if ($LASTEXITCODE -ne 0 -or -not $moduleDir) { throw "Cannot find module $module" }
-        Copy-Item (Join-Path $moduleDir 'LICENSE') (Join-Path $licenseDir $modules[$module])
+    $modules = @(
+        @{ Path = 'github.com/jchv/go-webview2';  License = 'LICENSE';    Name = 'go-webview2.txt' }
+        @{ Path = 'github.com/jchv/go-winloader'; License = 'LICENSE.md'; Name = 'go-winloader.txt' }
+        @{ Path = 'golang.org/x/sys';             License = 'LICENSE';    Name = 'x-sys.txt' }
+    )
+    foreach ($module in $modules) {
+        $download = go mod download -json $module.Path
+        if ($LASTEXITCODE -ne 0) { throw "Cannot download module $($module.Path)" }
+        $moduleDir = (ConvertFrom-Json -InputObject ($download -join "`n")).Dir
+        Copy-Item (Join-Path $moduleDir $module.License) (Join-Path $licenseDir $module.Name)
     }
 
     $archive = Join-Path $work "FruityTrack-$version-Windows-x64.zip"
