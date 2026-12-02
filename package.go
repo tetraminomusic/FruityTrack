@@ -20,7 +20,7 @@ import (
 	"flmultitack/flp"
 )
 
-const version = "0.4.7"
+const version = "0.4.8"
 const workingDir = "work"
 const rawDir = "wav"
 const projectDir = "project"

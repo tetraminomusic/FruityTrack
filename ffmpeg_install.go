@@ -33,6 +33,9 @@ func ffmpegSource() ffmpegDownload {
 	case "darwin/arm64":
 		return ffmpegDownload{host + "dc/4d/6dd3d55215c69761ffcdd5042ac761cc8b70f2777f363e0e7850336523d0/imageio_ffmpeg-0.8.2-py3-none-macosx_12_0_arm64.whl",
 			"113f7c0b6ea4bbc67005ddb0d8b63ed27a35b01c13c79ea9c459442f627aa4f3", 22625837}
+	case "darwin/amd64":
+		return ffmpegDownload{host + "9a/ba/3fec33193ac1ac28eb1a096d753955fa1db6cb09affc9eb935f3f6abbb2f/imageio_ffmpeg-0.8.2-py3-none-macosx_10_13_x86_64.whl",
+			"f9cbd6416cf0238f0e94167d91b3326b22d4588eeae1fd788c2e7cac9fc0c7c5", 26974745}
 	default:
 		return ffmpegDownload{}
 	}

@@ -1,0 +1,104 @@
+name: Build and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - name: Run tests with isolated application settings
+        shell: bash
+        run: |
+          config="$(mktemp -d)"
+          mkdir -p "$config/home" "$config/roaming" "$config/local" "$config/xdg"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            config="$(cygpath -m "$config")"
+          fi
+          export HOME="$config/home" USERPROFILE="$config/home"
+          export APPDATA="$config/roaming" LOCALAPPDATA="$config/local" XDG_CONFIG_HOME="$config/xdg"
+          go test -race ./...
+
+  package:
+    name: ZIP (${{ matrix.platform }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            platform: Windows-x64
+          - os: macos-15
+            platform: macOS-AppleSilicon
+          - os: macos-15-intel
+            platform: macOS-Intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/windows.ps1
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: bash packaging/macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/FruityTrack-*-${{ matrix.platform }}.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: GitHub Release
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish verified archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fxq "const version = \"$version\"" package.go
+          grep -Fq "version-$version-orange" README.md
+          notes="docs/releases/$version.md"
+          test -s "$notes"
+          cd dist
+          builds=("FruityTrack-$version-Windows-x64.zip"
+                  "FruityTrack-$version-macOS-AppleSilicon.zip"
+                  "FruityTrack-$version-macOS-Intel.zip")
+          for archive in "${builds[@]}"; do
+            unzip -tq "$archive"
+          done
+          sha256sum "${builds[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "FruityTrack $version" \
+            --notes-file "../$notes" "${builds[@]}" SHA256SUMS
